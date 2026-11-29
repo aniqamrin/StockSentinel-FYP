@@ -21,6 +21,14 @@ from plotly.subplots import make_subplots
 
 from src.data_collection import FinBERTScorer, parse_pasted_headlines
 from src.features import SENTIMENT_FEATURES, STATIONARY_PRICE_FEATURES
+from src.mirofish_swarm import (
+    SHOCK_PRESETS,
+    make_archetype_heatmap_figure,
+    make_knowledge_graph_figure,
+    make_swarm_trajectory_figure,
+    render_swarm_report_html,
+    run_mirofish_simulation,
+)
 from src.train import returns_to_prices
 
 
@@ -916,7 +924,104 @@ def launch_dashboard(
         gauge_fig = make_sentiment_gauge(agg_score)
         return card_html, traj_fig, gauge_fig, scored
 
+    def run_swarm_tab(
+        today_price_val: float,
+        headlines_text: str,
+        shock_text: str,
+        shock_round_val: int,
+        n_agents_val: int,
+        n_rounds_val: int,
+        seed_val: int,
+    ):
+        today_p = float(today_price_val) if today_price_val and today_price_val > 0 else latest_close
+        parsed = parse_pasted_headlines(headlines_text)
+        if len(parsed) > 0:
+            scored = finbert_scorer.score_texts(parsed["headline"].tolist())
+            hl_list = scored["headline"].tolist()
+            sc_list = scored["sentiment_score"].astype(float).tolist()
+            agg_score = float(np.mean(sc_list))
+            pos_ratio = float((scored["label"] == "Positive").mean())
+            neg_ratio = float((scored["label"] == "Negative").mean())
+            log_cnt = float(np.log1p(len(scored)))
+            has_news = 1.0
+        else:
+            hl_list, sc_list = [], []
+            agg_score, pos_ratio, neg_ratio, log_cnt, has_news = 0.0, 0.0, 0.0, 0.0, 0.0
+
+        # Score God's-Eye breaking shock live with ProsusAI/finbert
+        shock_clean = (shock_text or "").strip()
+        if shock_clean:
+            shock_scored = finbert_scorer.score_texts([shock_clean])
+            shock_score = float(shock_scored["sentiment_score"].iloc[0])
+        else:
+            shock_score = 0.0
+
+        # Compute real Dual-Head LSTM + Baseline LSTM anchor
+        win_df = merged_df.tail(lookback).copy()
+        prev_ema3 = float(win_df["sent_ema3"].iloc[-2]) if len(win_df) >= 2 else 0.0
+        prev_ema5 = float(win_df["sent_ema5"].iloc[-2]) if len(win_df) >= 2 else 0.0
+        new_ema3 = 0.5 * agg_score + 0.5 * prev_ema3
+        new_ema5 = (1.0 / 3.0) * agg_score + (2.0 / 3.0) * prev_ema5
+        idx_last = win_df.index[-1]
+        win_df.loc[idx_last, "sent_score"] = agg_score
+        win_df.loc[idx_last, "sent_ema3"] = new_ema3
+        win_df.loc[idx_last, "sent_ema5"] = new_ema5
+        win_df.loc[idx_last, "sent_delta"] = agg_score - new_ema5
+        win_df.loc[idx_last, "pos_ratio"] = pos_ratio
+        win_df.loc[idx_last, "neg_ratio"] = neg_ratio
+        win_df.loc[idx_last, "log_news_count"] = log_cnt
+        win_df.loc[idx_last, "has_news"] = has_news
+
+        P_win = np.clip(
+            price_scaler.transform(win_df[STATIONARY_PRICE_FEATURES].to_numpy(dtype=np.float64)), -8.0, 8.0
+        ).astype(np.float32)
+        S_win = np.clip(
+            sent_scaler.transform(win_df[SENTIMENT_FEATURES].to_numpy(dtype=np.float64)), -8.0, 8.0
+        ).astype(np.float32)
+        X_b_live = P_win.reshape(1, lookback, len(STATIONARY_PRICE_FEATURES))
+        S_snap_live = S_win[-1:].reshape(1, len(SENTIMENT_FEATURES))
+
+        out_b = baseline_model.predict(X_b_live, verbose=0)
+        out_h = hybrid_model.predict([X_b_live, S_snap_live], verbose=0)
+        ret_b = float(out_b["ret_out"].ravel()[0])
+        ret_h = float(out_h["ret_out"].ravel()[0])
+        prob_h = float(out_h["dir_out"].ravel()[0])
+        pred_b = float(returns_to_prices(np.array([today_p]), np.array([ret_b]), is_pct=True)[0])
+        pred_h = float(returns_to_prices(np.array([today_p]), np.array([ret_h]), is_pct=True)[0])
+
+        sim = run_mirofish_simulation(
+            today_price=today_p,
+            hybrid_pred_price=pred_h,
+            baseline_pred_price=pred_b,
+            lstm_ret_pct=ret_h,
+            lstm_prob_up=prob_h,
+            headlines=hl_list,
+            headline_scores=sc_list,
+            shock_text=shock_clean,
+            shock_score=shock_score,
+            shock_round=int(shock_round_val),
+            n_agents=int(n_agents_val),
+            n_rounds=int(n_rounds_val),
+            seed=int(seed_val),
+        )
+        return (
+            render_swarm_report_html(sim),
+            make_swarm_trajectory_figure(sim),
+            make_knowledge_graph_figure(sim["knowledge_graph"]),
+            make_archetype_heatmap_figure(sim),
+            sim["transcript_df"],
+        )
+
     init_card, init_traj, init_gauge, init_table = predict_tomorrow(latest_close, SAMPLE_BULLISH)
+    init_sw_html, init_sw_traj, init_sw_kg, init_sw_heat, init_sw_wire = run_swarm_tab(
+        latest_close,
+        SAMPLE_BULLISH,
+        SHOCK_PRESETS["TARIFF SHOCK (-)"],
+        5,
+        60,
+        10,
+        42,
+    )
 
     bb_theme = gr.themes.Base(
         radius_size=gr.themes.sizes.radius_none,
@@ -1011,6 +1116,61 @@ def launch_dashboard(
                 gr.Plot(value=make_technical_figure(merged_df))
                 gr.HTML('<div class="bb-panel-hdr">[AUDIT] AUTOMATED PIPELINE VERIFICATION SUITE (THESIS TABLE 3.5)</div>')
                 gr.HTML(_render_verification_html(lookback=lookback, n_seq=n_seq, recovered_headlines=recovered_headlines))
+
+            with gr.Tab("4) MIROFISH MARKET SWARM <SWARM>"):
+                gr.HTML(
+                    '<div style="background:#0b2a5b;border:1px solid #ff9900;padding:8px 12px;margin-bottom:8px;font-family:\'IBM Plex Mono\',monospace;font-size:11px;color:#f2f2f2;">'
+                    '<b style="color:#ff9900;">MIROFISH-ADAPTED MULTI-AGENT SWARM ENGINE</b> // '
+                    '5-STAGE MARKET SIMULATION (ENTITY GRAPH → 60+ HETEROGENEOUS WALL STREET &amp; RETAIL AGENTS → '
+                    'SCALE-FREE DEBATE ROUNDS → GOD\'S-EYE FINBERT SHOCK INJECTION → EMERGENT CONSENSUS TARGET)'
+                    '</div>'
+                )
+                with gr.Row():
+                    with gr.Column(scale=4):
+                        gr.HTML('<div class="bb-panel-hdr">[SEED + GOD\'S-EYE SHOCK CONTROLS]</div>')
+                        sw_price_in = gr.Number(value=latest_close, label="ANCHOR AAPL CLOSE (USD)", precision=2)
+                        sw_headlines_in = gr.Textbox(
+                            value=SAMPLE_BULLISH,
+                            lines=4,
+                            label="INITIAL SEED NEWS WIRE (SCORED BY FINBERT)",
+                        )
+                        sw_preset_dd = gr.Dropdown(
+                            choices=list(SHOCK_PRESETS.keys()),
+                            value="TARIFF SHOCK (-)",
+                            label="GOD'S-EYE MID-SIMULATION SHOCK PRESET",
+                        )
+                        sw_shock_in = gr.Textbox(
+                            value=SHOCK_PRESETS["TARIFF SHOCK (-)"],
+                            lines=3,
+                            label="BREAKING SHOCK HEADLINE (INJECTED LIVE AT SHOCK ROUND)",
+                        )
+                        with gr.Row():
+                            sw_agents_sl = gr.Slider(30, 120, value=60, step=6, label="SWARM AGENTS")
+                            sw_rounds_sl = gr.Slider(6, 16, value=10, step=1, label="SIM ROUNDS")
+                        with gr.Row():
+                            sw_shock_r_sl = gr.Slider(2, 12, value=5, step=1, label="SHOCK ROUND")
+                            sw_seed_in = gr.Number(value=42, label="SEED", precision=0)
+                        sw_run_btn = gr.Button("LAUNCH MIROFISH MARKET SWARM <GO>", variant="primary", size="lg")
+
+                    with gr.Column(scale=8):
+                        sw_report_html = gr.HTML(value=init_sw_html)
+                        sw_traj_plot = gr.Plot(value=init_sw_traj)
+
+                with gr.Row():
+                    with gr.Column(scale=5):
+                        sw_kg_plot = gr.Plot(value=init_sw_kg)
+                    with gr.Column(scale=7):
+                        sw_heat_plot = gr.Plot(value=init_sw_heat)
+
+                gr.HTML('<div class="bb-panel-hdr">[SWARM WIRE] LIVE AUTONOMOUS AGENT DEBATE &amp; ORDER-FLOW TRANSCRIPT</div>')
+                sw_wire_tbl = gr.Dataframe(value=init_sw_wire, interactive=False, wrap=True)
+
+                sw_preset_dd.change(fn=lambda k: SHOCK_PRESETS.get(k, ""), inputs=sw_preset_dd, outputs=sw_shock_in)
+                sw_run_btn.click(
+                    fn=run_swarm_tab,
+                    inputs=[sw_price_in, sw_headlines_in, sw_shock_in, sw_shock_r_sl, sw_agents_sl, sw_rounds_sl, sw_seed_in],
+                    outputs=[sw_report_html, sw_traj_plot, sw_kg_plot, sw_heat_plot, sw_wire_tbl],
+                )
 
     if open_edge:
         import socket, subprocess, threading, time
