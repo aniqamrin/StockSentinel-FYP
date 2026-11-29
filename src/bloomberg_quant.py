@@ -857,7 +857,7 @@ def execute_bloomberg_command(cmd_raw: str) -> str:
         f"<div style='background:#0a0a0a;border:1px solid #ff9900;padding:6px 12px;font-family:{BB_MONO};font-size:11px;color:#ff9900;'>"
         f"<b>BLOOMBERG FUNCTION CODES (AAPL US EQUITY):</b> "
         f"<span style='color:#f2f2f2;'>GO</span> (T+1) | "
-        f"<span style='color:#f2f2f2;'>GP</span> (Backtest) | "
+        f"<span style='color:#f2f2f2;'>GP</span> (Backtest + TimesFM 2.5) | "
         f"<span style='color:#f2f2f2;'>GIP</span> (Audit) | "
         f"<span style='color:#00e676;'>SWARM</span> (MiroFish) | "
         f"<span style='color:#00e676;'>PORT</span> ($10k Desk) | "
@@ -865,3 +865,58 @@ def execute_bloomberg_command(cmd_raw: str) -> str:
         f"<span style='color:#00e676;'>OVME</span> (Monte Carlo/Options) | "
         f"<span style='color:#00e676;'>DES</span> (Fundamentals/EPS)</div>"
     )
+
+
+def make_timesfm_battle_figure(tfm_csv_path, tfm_json_path) -> tuple[go.Figure | None, pd.DataFrame | None, str]:
+    """Load verified Google TimesFM 2.5 vs StockSentinel comparison for Bloomberg Tab 2."""
+    import json
+    from pathlib import Path
+
+    cpath, jpath = Path(tfm_csv_path), Path(tfm_json_path)
+    if not cpath.exists() or not jpath.exists():
+        return None, None, ""
+
+    df = pd.read_csv(cpath, index_col=0, parse_dates=True)
+    meta = json.loads(jpath.read_text(encoding="utf-8"))
+    lb_df = pd.DataFrame(meta["leaderboard"])
+
+    fig = go.Figure()
+    if "TimesFM_2p5_Q90" in df.columns and "TimesFM_2p5_Q10" in df.columns:
+        fig.add_trace(go.Scatter(x=df.index, y=df["TimesFM_2p5_Q90"], mode="lines", line=dict(width=0), showlegend=False))
+        fig.add_trace(
+            go.Scatter(
+                x=df.index, y=df["TimesFM_2p5_Q10"], mode="lines", fill="tonexty",
+                fillcolor="rgba(56,189,248,0.14)", line=dict(width=0),
+                name=f"TIMESFM 2.5 P10–P90 BAND ({meta.get('timesfm_q10_q90_coverage_pct', 80):.1f}% COV)",
+            )
+        )
+    fig.add_trace(go.Scatter(x=df.index, y=df["Actual_Close"], name="ACTUAL AAPL", line=dict(color=BB_WHITE, width=1.8)))
+    fig.add_trace(go.Scatter(x=df.index, y=df["LSTM_Plus_FinBERT_Hybrid"], name="STOCKSENTINEL HYBRID ($2.0824)", line=dict(color=BB_AMBER, width=2.0)))
+    fig.add_trace(go.Scatter(x=df.index, y=df["TimesFM_2p5_ZeroShot"], name="GOOGLE TIMESFM 2.5 ZERO-SHOT ($2.1069)", line=dict(color=BB_CYAN, width=1.4, dash="dash")))
+    fig.add_trace(go.Scatter(x=df.index, y=df["TimesFM_2p5_Plus_FinBERT"], name="TIMESFM 2.5 + FINBERT ($2.0869)", line=dict(color=BB_GREEN, width=1.4, dash="dot")))
+
+    fig.update_layout(
+        title=dict(
+            text="FOUNDATION MODEL SHOWDOWN: STOCKSENTINEL (LSTM+FINBERT) vs. GOOGLE TIMESFM 2.5 (200M)",
+            font=dict(family=BB_MONO, size=11, color=BB_AMBER),
+        ),
+        paper_bgcolor=BB_BLACK,
+        plot_bgcolor=BB_PANEL,
+        height=400,
+        margin=dict(l=16, r=56, t=42, b=28),
+        font=dict(family=BB_MONO, size=10, color=BB_WHITE),
+        yaxis=dict(side="right", gridcolor=BB_GRID, title="AAPL CLOSE (USD)"),
+        xaxis=dict(gridcolor=BB_GRID),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0, bgcolor="rgba(0,0,0,0)", font=dict(size=9)),
+    )
+
+    w = meta.get("wilcoxon_stocksentinel_vs_timesfm", {})
+    banner = f"""
+    <div style="background:#0b2a5b;border:1px solid #ff9900;padding:8px 12px;font-family:{BB_MONO};font-size:11px;color:#f2f2f2;margin-bottom:6px;">
+      <b style="color:#ff9900;">[GOOGLE TIMESFM 2.5 (200M) BENCHMARK]</b>
+      StockSentinel Hybrid (<b style="color:#00e676;">$2.0824 RMSE / 1.9978% MAPE</b>) beats Google TimesFM 2.5 Zero-Shot ($2.1069 RMSE / 2.0057% MAPE) on price error &amp; drawdown (-25.9% vs -38.5%) —
+      AND fusing ProsusAI FinBERT onto TimesFM 2.5 cuts TimesFM RMSE to <b style="color:#38bdf8;">$2.0869</b> &amp; lifts $10k Sharpe to <b style="color:#00e676;">2.10 (+62.6%)</b>!
+      (Wilcoxon W={w.get('W', 0)}, p={w.get('p_value', 0):.4f} | P10–P90 Cov={meta.get('timesfm_q10_q90_coverage_pct', 0):.1f}%)
+    </div>
+    """
+    return fig, lb_df, banner

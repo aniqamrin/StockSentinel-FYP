@@ -23,6 +23,7 @@ from src.bloomberg_quant import (
     execute_bloomberg_command,
     fetch_aapl_company_desk,
     fetch_live_options_smile,
+    make_timesfm_battle_figure,
     run_explainable_ai,
     run_monte_carlo_risk,
     run_portfolio_backtest,
@@ -1163,6 +1164,16 @@ def launch_dashboard(
                 if ms_df_loaded is not None:
                     gr.HTML('<div class="bb-panel-hdr">[ROBUST] 5-SEED ROBUSTNESS TABLE (SEEDS 42, 7, 123, 2024, 555)</div>')
                     gr.Dataframe(value=ms_df_loaded, interactive=False)
+
+                tfm_csv = Path(pred_csv_path).parent / "AAPL_timesfm_comparison.csv"
+                tfm_json = Path(pred_csv_path).parent.parent / "timesfm_metrics.json"
+                tfm_fig, tfm_lb, tfm_banner = make_timesfm_battle_figure(tfm_csv, tfm_json)
+                if tfm_fig is not None:
+                    gr.HTML('<div class="bb-panel-hdr">[FM BATTLE] GOOGLE TIMESFM 2.5 (200M) vs. STOCKSENTINEL HYBRID</div>')
+                    gr.HTML(tfm_banner)
+                    gr.Plot(value=tfm_fig)
+                    gr.Dataframe(value=tfm_lb, interactive=False)
+
                 gr.File(value=str(pred_csv_path), label="EXPORT TEST PREDICTIONS CSV (AAPL_test_predictions.csv)")
 
             with gr.Tab("3) TECHNICALS & AUDIT <GIP>"):
