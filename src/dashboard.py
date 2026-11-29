@@ -19,6 +19,14 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from src.bloomberg_quant import (
+    execute_bloomberg_command,
+    fetch_aapl_company_desk,
+    fetch_live_options_smile,
+    run_explainable_ai,
+    run_monte_carlo_risk,
+    run_portfolio_backtest,
+)
 from src.data_collection import FinBERTScorer, parse_pasted_headlines
 from src.features import SENTIMENT_FEATURES, STATIONARY_PRICE_FEATURES
 from src.mirofish_swarm import (
@@ -1023,6 +1031,40 @@ def launch_dashboard(
         42,
     )
 
+    def run_port_tab(cap_val: float, bps_val: float, mode_val: str, edge_val: float):
+        res = run_portfolio_backtest(pred_df, initial_capital=cap_val, slippage_bps=bps_val, mode=mode_val, min_edge_pct=edge_val)
+        return res["kpi_html"], res["figure"], res["summary_df"]
+
+    def run_xai_tab(price_val: float, hl_text: str):
+        res = run_explainable_ai(
+            merged_df=merged_df,
+            price_scaler=price_scaler,
+            sent_scaler=sent_scaler,
+            hybrid_model=hybrid_model,
+            finbert_scorer=finbert_scorer,
+            today_price=price_val,
+            headlines_text=hl_text,
+            lookback=lookback,
+        )
+        return res["fig_loo"], res["fig_surf"], res["loo_df"]
+
+    def run_mc_tab(price_val: float, drift_val: float, horizon_val: int, paths_val: int, vol_val: float):
+        res = run_monte_carlo_risk(
+            merged_df=merged_df,
+            anchor_price=price_val,
+            daily_drift_pct=drift_val,
+            horizon_days=int(horizon_val),
+            n_paths=int(paths_val),
+            vol_mult=float(vol_val),
+        )
+        return res["kpi_html"], res["figure"]
+
+    init_port_html, init_port_fig, init_port_df = run_port_tab(10000.0, 10.0, "Long-Only (Cash on Bear)", 0.0)
+    init_xai_loo, init_xai_surf, init_xai_df = run_xai_tab(latest_close, SAMPLE_MIXED)
+    init_mc_html, init_mc_fig = run_mc_tab(latest_close, 0.12, 10, 1000, 1.0)
+    init_opt_html, init_opt_fig = fetch_live_options_smile(fallback_price=230.0)
+    init_des_html, init_des_fig, init_des_df = fetch_aapl_company_desk()
+
     bb_theme = gr.themes.Base(
         radius_size=gr.themes.sizes.radius_none,
         spacing_size=gr.themes.sizes.spacing_sm,
@@ -1044,6 +1086,17 @@ def launch_dashboard(
 
     with blocks_ctx as demo:
         gr.HTML(_build_hero_header(merged_df, metrics_payload))
+
+        with gr.Row():
+            cmd_in = gr.Textbox(
+                value="AAPL US EQUITY <HELP>",
+                label="BLOOMBERG COMMAND LINE (TRY: GO | GP | GIP | SWARM | PORT | XAI | OVME | DES)",
+                scale=9,
+            )
+            cmd_btn = gr.Button("<GO>", variant="primary", scale=1)
+        cmd_out = gr.HTML(value=execute_bloomberg_command("HELP"))
+        cmd_btn.click(fn=execute_bloomberg_command, inputs=cmd_in, outputs=cmd_out)
+        cmd_in.submit(fn=execute_bloomberg_command, inputs=cmd_in, outputs=cmd_out)
 
         with gr.Tabs():
             with gr.Tab("1) T+1 FORECAST <GO>"):
@@ -1171,6 +1224,78 @@ def launch_dashboard(
                     inputs=[sw_price_in, sw_headlines_in, sw_shock_in, sw_shock_r_sl, sw_agents_sl, sw_rounds_sl, sw_seed_in],
                     outputs=[sw_report_html, sw_traj_plot, sw_kg_plot, sw_heat_plot, sw_wire_tbl],
                 )
+
+            with gr.Tab("5) PORTFOLIO <PORT>"):
+                gr.HTML('<div class="bb-panel-hdr">[PORT] AAPL PAPER-TRADING STRATEGY BACKTESTER &amp; RISK TEAR SHEET (154-DAY TEST SET)</div>')
+                with gr.Row():
+                    pt_cap_in = gr.Number(value=10000.0, label="STARTING CAPITAL ($)", precision=0)
+                    pt_bps_sl = gr.Slider(0, 50, value=10, step=1, label="SLIPPAGE / FEES (BPS)")
+                    pt_mode_dd = gr.Dropdown(
+                        choices=["Long-Only (Cash on Bear)", "Long/Short (Active Hedge)"],
+                        value="Long-Only (Cash on Bear)",
+                        label="EXECUTION MODE",
+                    )
+                    pt_edge_sl = gr.Slider(0.0, 0.5, value=0.0, step=0.05, label="MIN SIGNAL THRESHOLD (%)")
+                    pt_run_btn = gr.Button("RUN BACKTEST <GO>", variant="primary")
+                pt_kpi_html = gr.HTML(value=init_port_html)
+                pt_fig = gr.Plot(value=init_port_fig)
+                gr.HTML('<div class="bb-panel-hdr">[PORT STATS] RISK-ADJUSTED PERFORMANCE LEADERBOARD</div>')
+                pt_df = gr.Dataframe(value=init_port_df, interactive=False)
+                pt_run_btn.click(
+                    fn=run_port_tab,
+                    inputs=[pt_cap_in, pt_bps_sl, pt_mode_dd, pt_edge_sl],
+                    outputs=[pt_kpi_html, pt_fig, pt_df],
+                )
+
+            with gr.Tab("6) EXPLAINABLE AI <XAI>"):
+                gr.HTML('<div class="bb-panel-hdr">[XAI] LEAVE-ONE-OUT HEADLINE USD ATTRIBUTION &amp; NEURAL DECISION BOUNDARY</div>')
+                with gr.Row():
+                    with gr.Column(scale=4):
+                        xai_price_in = gr.Number(value=latest_close, label="ANCHOR AAPL CLOSE (USD)", precision=2)
+                        xai_hl_in = gr.Textbox(value=SAMPLE_MIXED, lines=6, label="HEADLINES TO ATTRIBUTE (1 PER LINE)")
+                        xai_run_btn = gr.Button("COMPUTE LOO ATTRIBUTION &amp; SURFACE <GO>", variant="primary")
+                    with gr.Column(scale=8):
+                        xai_loo_plot = gr.Plot(value=init_xai_loo)
+                xai_surf_plot = gr.Plot(value=init_xai_surf)
+                gr.HTML('<div class="bb-panel-hdr">[XAI TABLE] CAUSAL PER-HEADLINE DOLLAR &amp; PROBABILITY CONTRIBUTION</div>')
+                xai_tbl = gr.Dataframe(value=init_xai_df, interactive=False, wrap=True)
+                xai_run_btn.click(
+                    fn=run_xai_tab,
+                    inputs=[xai_price_in, xai_hl_in],
+                    outputs=[xai_loo_plot, xai_surf_plot, xai_tbl],
+                )
+
+            with gr.Tab("7) RISK & OPTIONS <OVME>"):
+                gr.HTML('<div class="bb-panel-hdr">[MC] 1,000-PATH MONTE CARLO FAN CONE &amp; TAIL RISK (VaR / CVaR 95%)</div>')
+                with gr.Row():
+                    mc_price_in = gr.Number(value=latest_close, label="SPOT / ANCHOR PRICE ($)", precision=2)
+                    mc_drift_sl = gr.Slider(-0.5, 0.5, value=0.12, step=0.02, label="DAILY DRIFT (% / DAY)")
+                    mc_hor_sl = gr.Slider(5, 30, value=10, step=1, label="HORIZON (TRADING DAYS)")
+                    mc_paths_sl = gr.Slider(500, 2500, value=1000, step=250, label="GBM PATHS")
+                    mc_vol_sl = gr.Slider(0.5, 2.0, value=1.0, step=0.1, label="VOL MULTIPLIER")
+                    mc_run_btn = gr.Button("RUN MONTE CARLO <GO>", variant="primary")
+                mc_kpi_html = gr.HTML(value=init_mc_html)
+                mc_fig = gr.Plot(value=init_mc_fig)
+                mc_run_btn.click(
+                    fn=run_mc_tab,
+                    inputs=[mc_price_in, mc_drift_sl, mc_hor_sl, mc_paths_sl, mc_vol_sl],
+                    outputs=[mc_kpi_html, mc_fig],
+                )
+
+                gr.HTML('<div class="bb-panel-hdr">[OVME] LIVE AAPL OPTIONS CHAIN — IMPLIED VOLATILITY SMILE &amp; MAX PAIN WALL</div>')
+                opt_btn = gr.Button("FETCH LIVE AAPL OPTIONS CHAIN (YAHOO FINANCE)", size="sm")
+                opt_banner = gr.HTML(value=init_opt_html)
+                opt_fig = gr.Plot(value=init_opt_fig)
+                opt_btn.click(fn=lambda p: fetch_live_options_smile(fallback_price=p), inputs=mc_price_in, outputs=[opt_banner, opt_fig])
+
+            with gr.Tab("8) COMPANY DESK <DES>"):
+                gr.HTML('<div class="bb-panel-hdr">[DES / ERN] LIVE AAPL INSTITUTIONAL FUNDAMENTALS, VALUATION &amp; EPS SURPRISES</div>')
+                des_btn = gr.Button("REFRESH LIVE AAPL FUNDAMENTALS &amp; EARNINGS (YAHOO FINANCE)", variant="primary", size="sm")
+                des_html = gr.HTML(value=init_des_html)
+                des_fig = gr.Plot(value=init_des_fig)
+                gr.HTML('<div class="bb-panel-hdr">[ERN TAPE] QUARTERLY EPS ACTUAL vs. WALL STREET CONSENSUS</div>')
+                des_tbl = gr.Dataframe(value=init_des_df, interactive=False)
+                des_btn.click(fn=fetch_aapl_company_desk, outputs=[des_html, des_fig, des_tbl])
 
     if open_edge:
         import socket, subprocess, threading, time
