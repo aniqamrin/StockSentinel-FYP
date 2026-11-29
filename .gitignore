@@ -1,0 +1,19 @@
+# Virtual environments & caches
+.venv/
+venv/
+.mpl_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+.pytest_cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Large build/zip bundles & temp logs
+*.zip
+*.log
+tmp/

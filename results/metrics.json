@@ -1,0 +1,123 @@
+{
+  "models": {
+    "LSTM+FinBERT (Hybrid)": {
+      "RMSE": 2.0824,
+      "MAE": 1.4298,
+      "MAPE_pct": 1.9977,
+      "R2": 0.9293,
+      "Directional_Accuracy_pct": 55.84,
+      "Balanced_Accuracy_pct": 53.18,
+      "F1_Up": 0.6634,
+      "ROC_AUC": 0.5506,
+      "Up_Pred_Share_pct": 76.0,
+      "Confusion_Matrix": [
+        [
+          19,
+          50
+        ],
+        [
+          18,
+          67
+        ]
+      ],
+      "N": 154
+    },
+    "LSTM-Only (Baseline)": {
+      "RMSE": 2.1003,
+      "MAE": 1.4497,
+      "MAPE_pct": 2.0236,
+      "R2": 0.928,
+      "Directional_Accuracy_pct": 53.25,
+      "Balanced_Accuracy_pct": 49.19,
+      "F1_Up": 0.6757,
+      "ROC_AUC": 0.5487,
+      "Up_Pred_Share_pct": 89.0,
+      "Confusion_Matrix": [
+        [
+          7,
+          62
+        ],
+        [
+          10,
+          75
+        ]
+      ],
+      "N": 154
+    },
+    "SVR (Baseline)": {
+      "RMSE": 2.175,
+      "MAE": 1.5369,
+      "MAPE_pct": 2.1292,
+      "R2": 0.9228,
+      "Directional_Accuracy_pct": 54.55,
+      "Balanced_Accuracy_pct": 55.14,
+      "F1_Up": 0.5455,
+      "ROC_AUC": null,
+      "Up_Pred_Share_pct": 44.8,
+      "Confusion_Matrix": [
+        [
+          42,
+          27
+        ],
+        [
+          43,
+          42
+        ]
+      ],
+      "N": 154
+    },
+    "ARIMA (Baseline)": {
+      "RMSE": 2.1001,
+      "MAE": 1.4431,
+      "MAPE_pct": 2.0166,
+      "R2": 0.9281,
+      "Directional_Accuracy_pct": 55.19,
+      "Balanced_Accuracy_pct": 50.0,
+      "F1_Up": 0.7113,
+      "ROC_AUC": null,
+      "Up_Pred_Share_pct": 100.0,
+      "Confusion_Matrix": [
+        [
+          0,
+          69
+        ],
+        [
+          0,
+          85
+        ]
+      ],
+      "N": 154
+    },
+    "No-Change Benchmark": {
+      "RMSE": 2.0983,
+      "MAE": 1.4453,
+      "MAPE_pct": 2.0167,
+      "R2": 0.9282,
+      "Directional_Accuracy_pct": 44.81,
+      "Balanced_Accuracy_pct": 50.0,
+      "F1_Up": 0.0,
+      "ROC_AUC": null,
+      "Up_Pred_Share_pct": 0.0,
+      "Confusion_Matrix": [
+        [
+          69,
+          0
+        ],
+        [
+          85,
+          0
+        ]
+      ],
+      "N": 154
+    }
+  },
+  "ablation_hybrid_vs_baseline": {
+    "wilcoxon_stat": 4945.0,
+    "wilcoxon_p_value": 0.06512,
+    "rmse_improvement_usd": 0.0179,
+    "mae_improvement_usd": 0.0199,
+    "dir_acc_gain_pp": 2.59,
+    "bal_acc_gain_pp": 3.99,
+    "auc_gain": 0.0019
+  }
+}

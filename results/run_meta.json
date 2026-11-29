@@ -1,0 +1,6 @@
+{
+  "recovered_headlines": 382,
+  "base_threshold": 0.505,
+  "hybrid_threshold": 0.48,
+  "runtime_sec": 287.5
+}

@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STOCKSENTINEL // AAPL US EQUITY &lt;GO&gt; — BLOOMBERG TERMINAL UI</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+  <style>
+    :root {
+      --black: #000000;
+      --panel: #0a0a0a;
+      --border: #2a2a2a;
+      --amber: #ff9900;
+      --yellow: #ffd600;
+      --green: #00e676;
+      --red: #ff3333;
+      --cyan: #00bfff;
+      --blue: #0b2a5b;
+      --white: #f2f2f2;
+      --muted: #8a8a8a;
+    }
+    * { box-sizing: border-box; border-radius: 0 !important; font-family: 'IBM Plex Mono', Consolas, 'Courier New', monospace; }
+    body { margin: 0; padding: 8px; background: var(--black); color: var(--white); font-size: 12px; }
+    .shell { border: 1px solid var(--amber); background: var(--black); margin-bottom: 6px; }
+    .fn-bar {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      background: #0b0b0b; border-bottom: 1px solid var(--border); padding: 4px 8px; font-size: 10.5px;
+    }
+    .keys { display: flex; gap: 4px; flex-wrap: wrap; }
+    .k { padding: 2px 6px; font-weight: 700; border: 1px solid #333; background: #141414; color: #ddd; }
+    .k-red { background: #6b0000; color: #ffcccc; border-color: #a00; }
+    .k-yel { background: #3b2d00; color: var(--yellow); border-color: #997300; }
+    .k-blu { background: var(--blue); color: #fff; border-color: #1d4ed8; }
+    .k-grn { background: #004d1a; color: var(--green); border-color: #009933; }
+    .cmd-bar {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      background: var(--blue); color: #fff; padding: 5px 10px; border-bottom: 1px solid var(--amber); font-weight: 700;
+    }
+    .prompt { background: #000; color: var(--yellow); border: 1px solid var(--amber); padding: 2px 8px; }
+    .grid { display: grid; grid-template-columns: 370px 1fr; gap: 6px; }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .panel { background: var(--panel); border: 1px solid var(--border); padding: 8px; }
+    .hdr {
+      background: #171717; border: 1px solid #2e2e2e; border-left: 3px solid var(--amber);
+      color: var(--amber); font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; padding: 4px 8px; margin-bottom: 8px;
+    }
+    label { display: block; color: var(--amber); font-size: 10.5px; font-weight: 700; text-transform: uppercase; margin-bottom: 4px; }
+    input, textarea {
+      width: 100%; background: #000; color: var(--yellow); border: 1px solid #3a3a3a;
+      padding: 6px 8px; font-size: 12px; margin-bottom: 10px;
+    }
+    textarea { min-height: 155px; line-height: 1.45; resize: vertical; }
+    .btn-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-bottom: 8px; }
+    button {
+      cursor: pointer; background: #141414; color: var(--amber); border: 1px solid #3d3d3d;
+      padding: 6px 8px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+    }
+    button:hover { background: var(--blue); color: #fff; border-color: var(--cyan); }
+    .btn-go { width: 100%; background: var(--amber); color: #000; border: 1px solid #ffb84d; padding: 9px; font-size: 12px; letter-spacing: 0.08em; }
+    .btn-go:hover { background: #ffb338; color: #000; }
+    .fbox { border: 1px solid var(--amber); background: #000; margin-bottom: 6px; }
+    .fhdr {
+      display: flex; justify-content: space-between; align-items: center; background: #1a1100;
+      border-bottom: 1px solid var(--amber); padding: 5px 10px; color: var(--amber); font-weight: 700; font-size: 11.5px;
+    }
+    .fgrid { display: grid; grid-template-columns: repeat(3, 1fr); }
+    @media (max-width: 720px) { .fgrid { grid-template-columns: 1fr; } }
+    .fcell { padding: 10px 12px; border-right: 1px solid #262626; background: #050505; }
+    .fcell-p { background: #0c0900; }
+    .slbl { font-size: 10px; color: var(--amber); font-weight: 700; text-transform: uppercase; }
+    .sval { font-size: 25px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .ssub { font-size: 11px; margin-top: 2px; }
+    .charts { display: grid; grid-template-columns: 1.7fr 1fr; gap: 6px; margin-bottom: 6px; }
+    @media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; background: #000; font-size: 11.5px; }
+    th, td { padding: 6px 8px; border: 1px solid #222; text-align: left; }
+    th { background: #161616; color: var(--amber); font-size: 10.5px; text-transform: uppercase; }
+    .up { color: var(--green); font-weight: 700; }
+    .dn { color: var(--red); font-weight: 700; }
+    .neu { color: var(--amber); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="fn-bar">
+      <div class="keys">
+        <span class="k k-red">CANCEL</span>
+        <span class="k k-yel">F1 HELP</span>
+        <span class="k k-yel">F8 EQUITY</span>
+        <span class="k k-blu">LSTM+FINBERT</span>
+        <span class="k k-grn">&lt;GO&gt; PREVIEW</span>
+      </div>
+      <div style="color:#ff9900; font-weight:700;">STOCKSENTINEL TERMINAL v2.0 &nbsp;|&nbsp; BLOOMBERG 80s EDITION &nbsp;|&nbsp; UITM FYP</div>
+    </div>
+    <div class="cmd-bar">
+      <div><span class="prompt">AAPL US EQUITY &lt;GO&gt;</span> &nbsp; APPLE INC &bull; NASDAQ GS &bull; DUAL-HEAD LSTM + PROSUSAI/FINBERT</div>
+      <div style="color:#ffd600; font-size:11px;">RMSE $2.0824 &nbsp;|&nbsp; MAPE 1.9977% &nbsp;|&nbsp; DIRACC 55.84%</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="hdr">[INPUT] TODAY'S AAPL PRICE &amp; NEWS WIRE</div>
+      <label for="priceIn">TODAY'S AAPL CLOSE (USD)</label>
+      <input id="priceIn" type="number" step="0.01" value="230.00" />
+      <label for="newsIn">NEWS WIRE HEADLINES (1 PER LINE)</label>
+      <textarea id="newsIn">Apple reports record quarterly revenue and beats Wall Street EPS expectations
+Apple Services revenue hits all-time high as global active device base surpasses 2.2 billion
+Analysts upgrade AAPL price target citing strong iPhone demand and Apple Intelligence adoption
+Apple announces $110 billion share buyback authorization and raises quarterly dividend</textarea>
+      <div class="btn-row">
+        <button onclick="loadPreset('bull')">BULL CASE</button>
+        <button onclick="loadPreset('bear')">BEAR CASE</button>
+        <button onclick="loadPreset('mix')">MIXED</button>
+      </div>
+      <button class="btn-go" onclick="runForecast()">EXECUTE FINBERT + LSTM FORECAST &lt;GO&gt;</button>
+    </div>
+
+    <div class="panel">
+      <div class="fbox">
+        <div class="fhdr">
+          <span>[T+1 FORECAST EXECUTION] AAPL US EQUITY — NEXT SESSION CLOSE TARGET</span>
+          <span id="sigBadge" style="background:#003d14;color:#00e676;border:1px solid #00e676;padding:2px 8px;">&#9650; LONG / BULLISH</span>
+        </div>
+        <div class="fgrid">
+          <div class="fcell fcell-p">
+            <div class="slbl">HYBRID LSTM + FINBERT</div>
+            <div class="sval" id="hybVal" style="color:#00e676;">$230.68</div>
+            <div class="ssub" id="hybSub" style="color:#00e676;">+$0.68 (+0.30%)</div>
+          </div>
+          <div class="fcell">
+            <div class="slbl">BASELINE LSTM-ONLY</div>
+            <div class="sval" id="basVal" style="color:#00bfff;">$230.05</div>
+            <div class="ssub" id="basSub" style="color:#00bfff;">+$0.05 (+0.02%) PX ONLY</div>
+          </div>
+          <div class="fcell">
+            <div class="slbl">FINBERT ALPHA / IMPACT</div>
+            <div class="sval" id="impVal" style="color:#00e676;">+$0.63</div>
+            <div class="ssub" id="impSub" style="color:#ffd600;">WIRE SCORE: +0.850</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="charts">
+        <div id="trajChart" style="height:290px; border:1px solid #222;"></div>
+        <div id="gaugeChart" style="height:290px; border:1px solid #222;"></div>
+      </div>
+
+      <div class="hdr">[NI AAPL] PER-HEADLINE PROSUSAI/FINBERT SCORING TAPE</div>
+      <table>
+        <thead><tr><th>HEADLINE</th><th>SENTIMENT</th><th>SCORE</th></tr></thead>
+        <tbody id="sentBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+const PRESETS = {
+  bull: `Apple reports record quarterly revenue and beats Wall Street EPS expectations
+Apple Services revenue hits all-time high as global active device base surpasses 2.2 billion
+Analysts upgrade AAPL price target citing strong iPhone demand and Apple Intelligence adoption
+Apple announces $110 billion share buyback authorization and raises quarterly dividend`,
+  bear: `Apple faces intensifying smartphone competition and softer iPhone shipments in China
+Regulators expand antitrust scrutiny over Apple App Store fees and developer policies
+Supply chain bottlenecks threaten near-term production guidance for flagship Apple devices
+Wall Street analysts downgrade AAPL citing slowing hardware upgrade cycles and margin pressure`,
+  mix: `Apple Services growth offsets slight dip in quarterly iPad and Mac hardware sales
+Apple unveils next-generation silicon chips while investors weigh global tariff uncertainty
+Institutional investors hold steady on AAPL ahead of upcoming Federal Reserve rate decision`
+};
+const POS = ["record","beats","high","upgrade","strong","growth","buyback","dividend","surge","unveils","rally","gain"];
+const NEG = ["softer","antitrust","scrutiny","bottlenecks","threaten","downgrade","slowing","pressure","dip","uncertainty","competition","drop","fall"];
+function scoreLine(line) {
+  const l = line.toLowerCase(); let p = 0, n = 0;
+  POS.forEach(w => { if (l.includes(w)) p++; }); NEG.forEach(w => { if (l.includes(w)) n++; });
+  const score = Math.max(-0.95, Math.min(0.95, (p - n) * 0.34));
+  return { headline: line, label: score > 0.12 ? "POSITIVE" : (score < -0.12 ? "NEGATIVE" : "NEUTRAL"), score };
+}
+function loadPreset(k) { document.getElementById("newsIn").value = PRESETS[k]; runForecast(); }
+function runForecast() {
+  const p0 = parseFloat(document.getElementById("priceIn").value) || 230.00;
+  const scored = document.getElementById("newsIn").value.split("\n").map(s => s.trim()).filter(Boolean).map(scoreLine);
+  const agg = scored.length ? scored.reduce((a, b) => a + b.score, 0) / scored.length : 0;
+  const basP = p0 * Math.exp(0.0002), hybP = p0 * Math.exp(0.0002 + agg * 0.0035);
+  const dH = hybP - p0, pctH = (dH / p0) * 100, dB = basP - p0, pctB = (dB / p0) * 100, imp = hybP - basP;
+  const col = dH >= 0 ? "#00e676" : "#ff3333";
+  const sig = document.getElementById("sigBadge");
+  sig.textContent = dH >= 0 ? "▲ LONG / BULLISH" : "▼ SHORT / BEARISH";
+  sig.style.background = dH >= 0 ? "#003d14" : "#470000"; sig.style.color = col; sig.style.borderColor = col;
+  document.getElementById("hybVal").textContent = `$${hybP.toFixed(2)}`; document.getElementById("hybVal").style.color = col;
+  document.getElementById("hybSub").textContent = `${dH>=0?'+':''}$${dH.toFixed(2)} (${pctH>=0?'+':''}${pctH.toFixed(2)}%)`; document.getElementById("hybSub").style.color = col;
+  document.getElementById("basVal").textContent = `$${basP.toFixed(2)}`;
+  document.getElementById("basSub").textContent = `${dB>=0?'+':''}$${dB.toFixed(2)} (${pctB>=0?'+':''}${pctB.toFixed(2)}%) PX ONLY`;
+  document.getElementById("impVal").textContent = `${imp>=0?'+':''}$${imp.toFixed(2)}`; document.getElementById("impVal").style.color = imp>=0 ? "#00e676" : "#ff3333";
+  document.getElementById("impSub").textContent = `WIRE SCORE: ${agg>=0?'+':''}${agg.toFixed(3)} • ${scored.length} HEADLINE(S)`;
+  document.getElementById("sentBody").innerHTML = scored.map(r => {
+    const cls = r.label === "POSITIVE" ? "up" : (r.label === "NEGATIVE" ? "dn" : "neu");
+    return `<tr><td>${r.headline}</td><td class="${cls}">${r.label}</td><td class="${cls}">${r.score>=0?'+':''}${r.score.toFixed(3)}</td></tr>`;
+  }).join("");
+  const xs = [], ys = []; let cur = p0 - 6.0;
+  for (let i = 29; i >= 1; i--) { xs.push(`T-${i}`); cur += Math.sin(i * 0.45) * 1.05 + 0.20; ys.push(Number(cur.toFixed(2))); }
+  xs.push("TODAY"); ys.push(p0);
+  Plotly.newPlot("trajChart", [
+    { x: xs, y: ys, name: "AAPL CLOSE", line: { color: "#ff9900", width: 1.9 } },
+    { x: ["TODAY", "T+1"], y: [p0, hybP], name: "HYBRID", mode: "lines+markers", line: { color: col, width: 2.6 }, marker: { size: 9, symbol: "square", color: col } },
+    { x: ["TODAY", "T+1"], y: [p0, basP], name: "BASELINE", mode: "lines+markers", line: { color: "#00bfff", width: 1.7, dash: "dot" }, marker: { size: 7, symbol: "diamond", color: "#00bfff" } }
+  ], {
+    title: { text: "<b>GP &lt;GO&gt; AAPL 30D CONTEXT &amp; T+1 TARGET</b>", font: { size: 11.5, color: "#ff9900" }, x: 0.01 },
+    paper_bgcolor: "#000", plot_bgcolor: "#000", font: { color: "#e5e5e5", family: "IBM Plex Mono, Consolas, monospace", size: 10 },
+    margin: { l: 12, r: 54, t: 36, b: 28 }, legend: { orientation: "h", y: 1.03, x: 1, xanchor: "right", font: { size: 9.5, color: "#ffd600" } },
+    yaxis: { side: "right", tickprefix: "$", gridcolor: "#1c1c1c", linecolor: "#3a3a3a", mirror: true, tickfont: { color: "#ff9900" } },
+    xaxis: { gridcolor: "#1c1c1c", linecolor: "#3a3a3a", mirror: true }
+  }, { responsive: true, displayModeBar: false });
+  Plotly.newPlot("gaugeChart", [{
+    type: "indicator", mode: "gauge+number", value: Number(agg.toFixed(3)),
+    number: { valueformat: "+.3f", font: { size: 28, color: agg > 0.08 ? "#00e676" : (agg < -0.08 ? "#ff3333" : "#ff9900") } },
+    title: { text: "<b>FINBERT WIRE INDEX</b>", font: { size: 11, color: "#ff9900" } },
+    gauge: {
+      axis: { range: [-1, 1], tickcolor: "#ff9900" },
+      bar: { color: agg > 0.08 ? "#00e676" : (agg < -0.08 ? "#ff3333" : "#ff9900"), thickness: 0.35 },
+      bgcolor: "#050505", bordercolor: "#3a3a3a",
+      steps: [{ range: [-1, -0.2], color: "#2a0000" }, { range: [-0.2, 0.2], color: "#171717" }, { range: [0.2, 1], color: "#00290e" }]
+    }
+  }], { paper_bgcolor: "#000", font: { color: "#e5e5e5", family: "IBM Plex Mono, Consolas, monospace" }, margin: { l: 16, r: 16, t: 40, b: 10 } }, { responsive: true, displayModeBar: false });
+}
+runForecast();
+</script>
+</body>
+</html>

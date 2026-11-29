@@ -1,0 +1,20 @@
+# StockSentinel — AAPL Stock Price Prediction (LSTM + ProsusAI FinBERT)
+# Core dependencies for Google Colab & local Python 3.10+ execution
+
+numpy>=1.26.0,<2.1.0
+pandas>=2.1.0
+scikit-learn>=1.3.2
+scipy>=1.11.0
+statsmodels>=0.14.0
+tensorflow>=2.15.0
+torch>=2.1.0
+transformers>=4.40.0
+huggingface_hub>=0.23.0
+datasets>=2.19.0
+yfinance>=0.2.40
+curl_cffi>=0.10.0
+requests>=2.31.0
+joblib>=1.3.2
+matplotlib>=3.8.0
+plotly>=5.18.0
+gradio>=4.36.0,<6.0.0
