@@ -1190,6 +1190,11 @@ def make_candlestick_mtf_section(
         ("rule_guided_engulfing_bars", "Keras Rule-Guided LSTM (Engulfing Bars)"),
         ("rule_guided_sr_bars", "Keras Rule-Guided LSTM (SR/Trendline Bars)"),
         ("sr_rules_only_bars", "Keras Holdout SR/SBR/RBS/Trendline Only"),
+        ("env_pullback_reentry_only", "LWMA(5/10) Envelope Pullback Re-Entry Only"),
+        ("env_mtf_align_only", "Cascaded MTF Envelope Alignment Only"),
+        ("price_action_only", "Microstructure PA (FVG/BOS/Sweep) Only"),
+        ("rule_guided_env_pullback_bars", "Keras Rule-Guided (Envelope Pullback Bars)"),
+        ("rule_guided_env_pa_bars", "Keras Rule-Guided (Envelope + PA Bars)"),
         ("confluence_lstm_and_pattern", "Keras Confluence (LSTM + Pattern Agree)"),
     ):
         _add_row("Opt A1: Keras Holdout (T+1)", lbl, keras_m.get(key))
@@ -1451,6 +1456,53 @@ def make_intraday_candlestick_figure(
             line=dict(color="#ff9900", width=1.3),
         )
     )
+
+    # Bollinger–LWMA Volatility-Envelope Overlay: BB(20,2), LWMA 5/10 High & Low, EMA 50
+    for col_name, lbl, col_hex, dash_style, w_px in (
+        ("bb_top", "BB(20) TOP", "rgba(148,163,184,0.55)", "dot", 1.0),
+        ("bb_mid", "BB(20) MID", "rgba(255,214,0,0.65)", "dash", 1.1),
+        ("bb_low", "BB(20) LOW", "rgba(148,163,184,0.55)", "dot", 1.0),
+        ("ma5_low", "LWMA(5) LOW CHANNEL", "rgba(0,230,118,0.50)", "solid", 0.9),
+        ("ma10_low", "LWMA(10) LOW CHANNEL", "rgba(0,230,118,0.35)", "dot", 0.9),
+        ("ma5_high", "LWMA(5) HIGH CHANNEL", "rgba(255,51,51,0.50)", "solid", 0.9),
+        ("ma10_high", "LWMA(10) HIGH CHANNEL", "rgba(255,51,51,0.35)", "dot", 0.9),
+        ("ema50", "EMA(50) REGIME", "rgba(56,189,248,0.75)", "solid", 1.2),
+    ):
+        if col_name in win.columns:
+            fig.add_trace(
+                go.Scatter(
+                    x=x_lbl,
+                    y=win[col_name],
+                    name=lbl,
+                    mode="lines",
+                    line=dict(color=col_hex, width=w_px, dash=dash_style),
+                    visible="legendonly" if "LWMA(10)" in lbl else True,
+                )
+            )
+    if "h1_env_pullback_reentry_sig" in win.columns:
+        re_arr = win["h1_env_pullback_reentry_sig"].to_numpy(dtype=float)
+        re_b = np.where(re_arr > 0.0)[0]
+        re_s = np.where(re_arr < 0.0)[0]
+        if len(re_b) > 0:
+            fig.add_trace(
+                go.Scatter(
+                    x=[x_lbl[i] for i in re_b],
+                    y=[float(win["Low"].iloc[i]) * 0.9965 for i in re_b],
+                    mode="markers",
+                    name=f"ENVELOPE BUY RE-ENTRY ({len(re_b)})",
+                    marker=dict(symbol="diamond", size=9, color="#ec4899", line=dict(color="#000000", width=1)),
+                )
+            )
+        if len(re_s) > 0:
+            fig.add_trace(
+                go.Scatter(
+                    x=[x_lbl[i] for i in re_s],
+                    y=[float(win["High"].iloc[i]) * 1.0035 for i in re_s],
+                    mode="markers",
+                    name=f"ENVELOPE SELL RE-ENTRY ({len(re_s)})",
+                    marker=dict(symbol="diamond", size=9, color="#a855f7", line=dict(color="#000000", width=1)),
+                )
+            )
 
     # H4 Bullish & Bearish Engulfing Markers
     h4_sig = win["h4_engulfing_sig"].to_numpy(dtype=float) if "h4_engulfing_sig" in win.columns else np.zeros(len(win))

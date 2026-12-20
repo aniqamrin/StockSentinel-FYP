@@ -1,7 +1,7 @@
 """
-StockSentinel v2 — End-to-End Local & Verification Runner
+StockSentinel — End-to-End Local & Verification Runner
 ---------------------------------------------------------
-Executes the complete StockSentinel v2 pipeline on real AAPL prices + real ProsusAI FinBERT
+Executes the complete StockSentinel pipeline on real AAPL prices + real ProsusAI FinBERT
 scored headlines, trains all four thesis models + No-Change benchmark, runs 5-seed robustness,
 saves all models/metrics/300-DPI charts, and optionally launches the live Gradio dashboard.
 
@@ -230,7 +230,7 @@ def run_full_experiment(run_multiseed: bool = True, epochs: int = 120, seed: int
     )
 
     print("\n" + "=" * 106)
-    print("STOCKSENTINEL v2 — VERIFIED EXPERIMENTAL RESULTS (IDENTICAL CHRONOLOGICAL TEST SET)")
+    print("STOCKSENTINEL — VERIFIED EXPERIMENTAL RESULTS (IDENTICAL CHRONOLOGICAL TEST SET)")
     print("=" * 106)
     print(metrics_df.to_string(index=False))
     print("-" * 106)
@@ -303,7 +303,7 @@ def run_full_experiment(run_multiseed: bool = True, epochs: int = 120, seed: int
         "runtime_sec": round(time.time() - t0, 1),
     }
     (paths["results"] / "run_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(f"\n[done] Full StockSentinel v2 run completed in {meta['runtime_sec']}s.")
+    print(f"\n[done] Full StockSentinel run completed in {meta['runtime_sec']}s.")
     return {
         "bundle": bundle,
         "base_model": base_model,

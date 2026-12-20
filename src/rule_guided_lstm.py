@@ -1,6 +1,6 @@
 """
-StockSentinel v2 — Neuro-Symbolic Candlestick, SR/Trendline & MTF Rule-Guided LSTM
------------------------------------------------------------------------------------
+StockSentinel — Neuro-Symbolic Volatility-Envelope, Microstructure PA & MTF Rule-Guided LSTM
+----------------------------------------------------------------------------------------------
 Replaces purely plug-and-play Keras inference with a custom differentiable
 `AlgorithmicGuidanceLayer(tf.keras.layers.Layer)` wired directly inside the
 Dual-Head Functional API graph:
@@ -406,7 +406,7 @@ def _fit_torch_model(
     use_guidance: bool,
     init_rule_weights: list[float] | None,
     epochs: int = 12,
-    batch_size: int = 64,
+    batch_size: int = 128,
     lr: float = 2e-3,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -526,6 +526,12 @@ def run_option_a1_keras_holdout() -> dict[str, Any]:
     raw_sc_all = rules_aligned["pattern_score_raw"].to_numpy(dtype=np.float64)
     sr_sc_all = rules_aligned["sr_structural_score"].to_numpy(dtype=np.float64)
     has_sr_all = rules_aligned["has_sr_signal"].to_numpy(dtype=np.float64)
+    env_re_all = rules_aligned["env_pullback_reentry_sig"].to_numpy(dtype=np.float64)
+    env_sc_all = rules_aligned["env_score"].to_numpy(dtype=np.float64)
+    has_env_all = rules_aligned["has_env_signal"].to_numpy(dtype=np.float64)
+    env_mtf_all = rules_aligned["env_mtf_align_sig"].to_numpy(dtype=np.float64)
+    pa_sc_all = rules_aligned["pa_score"].to_numpy(dtype=np.float64)
+    has_pa_all = rules_aligned["has_pa_signal"].to_numpy(dtype=np.float64)
 
     R_tr, R_va, R_te = R_all[:n_tr], R_all[n_tr : n_tr + n_va], R_all[n_tr + n_va :]
     M_tr, M_va, M_te = M_all[:n_tr], M_all[n_tr : n_tr + n_va], M_all[n_tr + n_va :]
@@ -533,8 +539,20 @@ def run_option_a1_keras_holdout() -> dict[str, Any]:
     raw_sc_te = raw_sc_all[n_tr + n_va :]
     sr_sc_te = sr_sc_all[n_tr + n_va :]
     has_sr_te = has_sr_all[n_tr + n_va :]
+    env_re_te = env_re_all[n_tr + n_va :]
+    env_sc_te = env_sc_all[n_tr + n_va :]
+    has_env_te = has_env_all[n_tr + n_va :]
+    env_mtf_te = env_mtf_all[n_tr + n_va :]
+    pa_sc_te = pa_sc_all[n_tr + n_va :]
+    has_pa_te = has_pa_all[n_tr + n_va :]
 
-    init_w = [0.35, 0.25, 0.15, 0.15, 0.05, 0.05, 0.05, 0.05, 0.20, 0.20, 0.25, 0.20]
+    init_w = [
+        0.25, 0.20, 0.15, 0.15, 0.05, 0.05, 0.05, 0.05,  # candlestick + vol/trend
+        0.20, 0.20, 0.25, 0.20,                          # SR / SBR / RBS / TL
+        0.35, 0.25, 0.25, 0.18, 0.12, 0.05,              # Daily Volatility-Envelope
+        0.05, 0.05, 0.35,                                # W1 / MN bias + MTF code
+        0.20, 0.20, 0.20,                                # FVG / BOS-CHoCH / LiqSweep
+    ]
     assert len(init_w) == len(DAILY_RULE_FEATURES)
     model = build_rule_guided_dual_head_lstm(
         seq_shape=(lookback, len(STATIONARY_PRICE_FEATURES)),
@@ -549,7 +567,7 @@ def run_option_a1_keras_holdout() -> dict[str, Any]:
 
     zeros_tr = np.zeros((n_tr, 1), dtype=np.float32)
     zeros_va = np.zeros((n_va, 1), dtype=np.float32)
-    cb = [tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=6, restore_best_weights=True)]
+    cb = [tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=5, restore_best_weights=True)]
     model.fit(
         [X_tr[:, :, :12], X_tr[:, -1, 12:], R_tr, M_tr],
         {"ret_out": y_ret_tr, "dir_out": y_dir_tr, "gate_g": zeros_tr, "rule_score": zeros_tr},
@@ -557,8 +575,8 @@ def run_option_a1_keras_holdout() -> dict[str, Any]:
             [X_va[:, :, :12], X_va[:, -1, 12:], R_va, M_va],
             {"ret_out": y_ret_va, "dir_out": y_dir_va, "gate_g": zeros_va, "rule_score": zeros_va},
         ),
-        epochs=30,
-        batch_size=32,
+        epochs=20,
+        batch_size=64,
         verbose=0,
         callbacks=cb,
     )
@@ -625,6 +643,13 @@ def run_option_a1_keras_holdout() -> dict[str, Any]:
         "rule_guided_engulfing_bars": _eval_subset(y_te_int, pred_dir, eng_mask, p_te, base_rate),
         "rule_guided_sr_bars": _eval_subset(y_te_int, pred_dir, sr_any_mask, p_te, base_rate),
         "sr_rules_only_bars": _eval_subset(y_te_int, sr_dir_te, sr_dir_mask, sr_sc_te, base_rate),
+        "env_pullback_reentry_only": _eval_subset(y_te_int, (env_re_te > 0.0).astype(int), env_re_te != 0.0, env_re_te, base_rate),
+        "env_regime_setups_only": _eval_subset(y_te_int, (env_sc_te > 0.0).astype(int), (has_env_te > 0.0) & (env_sc_te != 0.0), env_sc_te, base_rate),
+        "env_mtf_align_only": _eval_subset(y_te_int, (env_mtf_te > 0.0).astype(int), env_mtf_te != 0.0, env_mtf_te, base_rate),
+        "price_action_only": _eval_subset(y_te_int, (pa_sc_te > 0.0).astype(int), (has_pa_te > 0.0) & (pa_sc_te != 0.0), pa_sc_te, base_rate),
+        "rule_guided_env_pullback_bars": _eval_subset(y_te_int, pred_dir, env_re_te != 0.0, p_te, base_rate),
+        "rule_guided_env_pa_bars": _eval_subset(y_te_int, pred_dir, (has_env_te > 0.0) | (has_pa_te > 0.0), p_te, base_rate),
+        "env_lstm_confluence": _eval_subset(y_te_int, pred_dir, (env_sc_te != 0.0) & (pred_dir == (env_sc_te > 0.0).astype(int)), p_te, base_rate),
         "candlestick_rules_only_pattern_bars": _eval_subset(y_te_int, rule_dir_te, pat_mask, raw_sc_te, base_rate),
         "confluence_lstm_and_pattern": _eval_subset(y_te_int, pred_dir, confl_mask, p_te, base_rate),
         "runtime_sec": round(time.time() - t0, 1),
@@ -641,7 +666,7 @@ def _run_daily_walkforward_ablation(
     initial_train_val: int,
     test_step: int,
     lookback: int = 20,
-    epochs: int = 12,
+    epochs: int = 10,
     seed: int = 42,
 ) -> dict[str, Any]:
     t0 = time.time()
@@ -658,6 +683,12 @@ def _run_daily_walkforward_ablation(
     raw_sc = rules_df["pattern_score_raw"].to_numpy(dtype=np.float64)
     sr_sc_raw = rules_df["sr_structural_score"].to_numpy(dtype=np.float64)
     has_sr_raw = rules_df["has_sr_signal"].to_numpy(dtype=np.float64)
+    env_re_raw = rules_df["env_pullback_reentry_sig"].to_numpy(dtype=np.float64)
+    env_sc_raw = rules_df["env_score"].to_numpy(dtype=np.float64)
+    has_env_raw = rules_df["has_env_signal"].to_numpy(dtype=np.float64)
+    env_mtf_raw = rules_df["env_mtf_align_sig"].to_numpy(dtype=np.float64)
+    pa_sc_raw = rules_df["pa_score"].to_numpy(dtype=np.float64)
+    has_pa_raw = rules_df["has_pa_signal"].to_numpy(dtype=np.float64)
 
     splits = make_purged_walkforward_splits(
         n_rows=n_rows,
@@ -669,11 +700,18 @@ def _run_daily_walkforward_ablation(
         max_folds=7,
     )
 
-    init_w = [0.35, 0.25, 0.15, 0.15, 0.05, 0.05, 0.05, 0.05, 0.20, 0.20, 0.25, 0.20]
+    init_w = [
+        0.25, 0.20, 0.15, 0.15, 0.05, 0.05, 0.05, 0.05,
+        0.20, 0.20, 0.25, 0.20,
+        0.35, 0.25, 0.25, 0.18, 0.12, 0.05,
+        0.05, 0.05, 0.35,
+        0.20, 0.20, 0.20,
+    ]
     assert len(init_w) == len(DAILY_RULE_FEATURES)
     y_list, p_base_list, p_rg_list = [], [], []
     pred_base_list, pred_rg_list, gate_list = [], [], []
     m_list, eng_list, rsc_list, srsc_list, hsr_list = [], [], [], [], []
+    bre_list, bsc_list, hb_list, bmtf_list, pasc_list, hpa_list = [], [], [], [], [], []
     w_folds: list[list[float]] = []
 
     for sp in splits:
@@ -711,6 +749,12 @@ def _run_daily_walkforward_ablation(
         rsc_list.append(raw_sc[te])
         srsc_list.append(sr_sc_raw[te])
         hsr_list.append(has_sr_raw[te])
+        bre_list.append(env_re_raw[te])
+        bsc_list.append(env_sc_raw[te])
+        hb_list.append(has_env_raw[te])
+        bmtf_list.append(env_mtf_raw[te])
+        pasc_list.append(pa_sc_raw[te])
+        hpa_list.append(has_pa_raw[te])
         w_folds.append(out_rg["rule_weights"])
 
     y_cat = np.concatenate(y_list)
@@ -724,6 +768,12 @@ def _run_daily_walkforward_ablation(
     rsc_cat = np.concatenate(rsc_list)
     srsc_cat = np.concatenate(srsc_list)
     hsr_cat = np.concatenate(hsr_list) > 0.0
+    bre_cat = np.concatenate(bre_list)
+    bsc_cat = np.concatenate(bsc_list)
+    hb_cat = np.concatenate(hb_list) > 0.0
+    bmtf_cat = np.concatenate(bmtf_list)
+    pasc_cat = np.concatenate(pasc_list)
+    hpa_cat = np.concatenate(hpa_list) > 0.0
 
     base_rate = float(np.mean(y_cat))
     rule_dir = (rsc_cat > 0.0).astype(int)
@@ -733,12 +783,18 @@ def _run_daily_walkforward_ablation(
     bear_eng_mask = eng_cat < 0.0
     any_eng_mask = eng_cat != 0.0
     confl_mask = m_cat & (rsc_cat != 0.0) & (drg_cat == rule_dir)
+    env_re_mask = bre_cat != 0.0
+    env_all_mask = hb_cat & (bsc_cat != 0.0)
+    env_mtf_mask = bmtf_cat != 0.0
+    pa_mask = hpa_cat & (pasc_cat != 0.0)
+    env_pa_mask = hb_cat | hpa_cat
+    env_confl_mask = env_all_mask & (drg_cat == (bsc_cat > 0.0).astype(int))
     mean_w = np.mean(np.array(w_folds), axis=0)
 
     print(
         f"  [Option A | {name}] N={len(y_cat)} | AlwaysUp={100*base_rate:.2f}% | "
         f"Base={100*np.mean(y_cat==db_cat):.2f}% | RuleGuided={100*np.mean(y_cat==drg_cat):.2f}% | "
-        f"EngulfN={int(np.sum(any_eng_mask))} | SR_N={int(np.sum(hsr_cat))} | ConflN={int(np.sum(confl_mask))} | {time.time()-t0:.1f}s",
+        f"EnvReN={int(np.sum(env_re_mask))} | PA_N={int(np.sum(pa_mask))} | {time.time()-t0:.1f}s",
         flush=True,
     )
     return {
@@ -757,11 +813,18 @@ def _run_daily_walkforward_ablation(
             "Bearish Engulfing Rule Only": _eval_subset(y_cat, np.zeros_like(y_cat), bear_eng_mask, None, base_rate),
             "All Engulfing Rules Only": _eval_subset(y_cat, (eng_cat > 0.0).astype(int), any_eng_mask, eng_cat, base_rate),
             "SR/SBR/RBS/Trendline Rules Only": _eval_subset(y_cat, sr_dir, sr_dir_mask, srsc_cat, base_rate),
+            "LWMA(5/10) Envelope Pullback Re-Entry Only": _eval_subset(y_cat, (bre_cat > 0.0).astype(int), env_re_mask, bre_cat, base_rate),
+            "Volatility-Envelope Regime Setups Only": _eval_subset(y_cat, (bsc_cat > 0.0).astype(int), env_all_mask, bsc_cat, base_rate),
+            "Cascaded MTF Envelope Alignment Only": _eval_subset(y_cat, (bmtf_cat > 0.0).astype(int), env_mtf_mask, bmtf_cat, base_rate),
+            "Microstructure PA (FVG/BOS/Sweep) Only": _eval_subset(y_cat, (pasc_cat > 0.0).astype(int), pa_mask, pasc_cat, base_rate),
             "All Candlestick Rules Only": _eval_subset(y_cat, rule_dir, m_cat, rsc_cat, base_rate),
             "Baseline LSTM (No Rules)": _eval_subset(y_cat, db_cat, None, pb_cat, base_rate),
             "Rule-Guided LSTM (All Bars)": _eval_subset(y_cat, drg_cat, None, prg_cat, base_rate),
             "Rule-Guided LSTM (SR/Trendline Bars)": _eval_subset(y_cat, drg_cat, hsr_cat, prg_cat, base_rate),
+            "Rule-Guided LSTM (Envelope Pullback Bars)": _eval_subset(y_cat, drg_cat, env_re_mask, prg_cat, base_rate),
+            "Rule-Guided LSTM (Envelope + PA Bars)": _eval_subset(y_cat, drg_cat, env_pa_mask, prg_cat, base_rate),
             "Rule-Guided LSTM (Pattern Bars)": _eval_subset(y_cat, drg_cat, m_cat, prg_cat, base_rate),
+            "Envelope + LSTM Confluence": _eval_subset(y_cat, drg_cat, env_confl_mask, prg_cat, base_rate),
             "Confluence-Only (LSTM + Pattern Agree)": _eval_subset(y_cat, drg_cat, confl_mask, prg_cat, base_rate),
         },
     }
@@ -781,6 +844,12 @@ def _build_h4_model_table(
     align: np.ndarray,
     srsc: np.ndarray,
     hsr: np.ndarray,
+    env_re: np.ndarray,
+    env_sc: np.ndarray,
+    env_align: np.ndarray,
+    pa_sc: np.ndarray,
+    has_env: np.ndarray,
+    has_pa: np.ndarray,
 ) -> dict[str, Any]:
     br = float(np.mean(y)) if len(y) > 0 else 0.5
     h4_bull = h4e > 0.0
@@ -790,16 +859,29 @@ def _build_h4_model_table(
     sr_dir = (srsc > 0.0).astype(int)
     rule_dir = (align > 0.0).astype(int)
     confl_m = m & (align != 0.0) & (drg == rule_dir)
+    bre_m = env_re != 0.0
+    ball_m = has_env & (env_sc != 0.0)
+    bcode_m = env_align != 0.0
+    pa_m = has_pa & (pa_sc != 0.0)
+    env_pa_m = has_env | has_pa
+    env_confl_m = ball_m & (drg == (env_sc > 0.0).astype(int))
     return {
         "Always-Up (H4 Base)": _eval_subset(y, np.ones_like(y), None, None, br),
         "H4 Bullish Engulfing -> Next H4 Bull": _eval_subset(y, np.ones_like(y), h4_bull, None, br),
         "H4 Bearish Engulfing -> Next H4 Bear": _eval_subset(y, np.zeros_like(y), h4_bear, None, br),
         "H4 Engulfing Only (Combined)": _eval_subset(y, (h4e > 0.0).astype(int), h4_any, h4e, br),
         "H4 SR/SBR/RBS/Trendline Only": _eval_subset(y, sr_dir, sr_dir_mask, srsc, br),
+        "LWMA(5/10) Envelope Pullback Re-Entry Only": _eval_subset(y, (env_re > 0.0).astype(int), bre_m, env_re, br),
+        "Volatility-Envelope Regime Setups Only": _eval_subset(y, (env_sc > 0.0).astype(int), ball_m, env_sc, br),
+        "Cascaded MTF Envelope Alignment Only": _eval_subset(y, (env_align > 0.0).astype(int), bcode_m, env_align, br),
+        "Microstructure PA (FVG/BOS/Sweep) Only": _eval_subset(y, (pa_sc > 0.0).astype(int), pa_m, pa_sc, br),
         "Baseline H4 LSTM (No Rules)": _eval_subset(y, db, None, pb, br),
         "Rule-Guided H4->H4 LSTM (All Bars)": _eval_subset(y, drg, None, prg, br),
         "Rule-Guided H4->H4 LSTM (H4 Engulfing Bars)": _eval_subset(y, drg, h4_any, prg, br),
         "Rule-Guided H4->H4 LSTM (SR/Trendline Bars)": _eval_subset(y, drg, hsr, prg, br),
+        "Rule-Guided LSTM (Envelope Pullback Bars)": _eval_subset(y, drg, bre_m, prg, br),
+        "Rule-Guided LSTM (Envelope + PA Bars)": _eval_subset(y, drg, env_pa_m, prg, br),
+        "Envelope + LSTM Confluence": _eval_subset(y, drg, env_confl_m, prg, br),
         "H4 Confluence-Only (Rule + LSTM Agree)": _eval_subset(y, drg, confl_m, prg, br),
     }
 
@@ -832,6 +914,12 @@ def run_option_b_intraday_mtf(
     align_sc = mtf_df["mtf_engulfing_align"].to_numpy(dtype=np.float64)
     sr_sc = mtf_df["sr_structural_score"].to_numpy(dtype=np.float64)
     has_sr = mtf_df["has_sr_signal"].to_numpy(dtype=np.float64)
+    h4_env_re = mtf_df["h4_env_pullback_reentry_sig"].to_numpy(dtype=np.float64)
+    mtf_env_sc = mtf_df["mtf_env_score"].to_numpy(dtype=np.float64)
+    has_mtf_env = mtf_df["has_mtf_env"].to_numpy(dtype=np.float64)
+    env_align_arr = mtf_df["h4_h1_env_mtf_align"].to_numpy(dtype=np.float64)
+    pa_sc_arr = mtf_df["h1_pa_score"].to_numpy(dtype=np.float64)
+    has_pa_arr = mtf_df["h1_has_pa_signal"].to_numpy(dtype=np.float64)
 
     init_tv = min(1800, int(n_rows * 0.36))
     step = max(350, int((n_rows - init_tv - lookback - 5) // 6))
@@ -845,7 +933,11 @@ def run_option_b_intraday_mtf(
         max_folds=6,
     )
 
-    init_w = [0.40, 0.20, 0.10, 0.25, 0.12, 0.12, 0.05, 0.05, 0.05, 0.30, 0.20, 0.20, 0.25, 0.20]
+    init_w = [
+        0.30, 0.15, 0.08, 0.22, 0.10, 0.10, 0.05, 0.05, 0.05, 0.25,
+        0.18, 0.18, 0.22, 0.18,
+        0.35, 0.25, 0.25, 0.05, 0.30, 0.18, 0.12, 0.35, 0.20, 0.20,
+    ]
     assert len(init_w) == len(rule_cols)
 
     # ------------------------------------------------------------------
@@ -853,6 +945,7 @@ def run_option_b_intraday_mtf(
     # ------------------------------------------------------------------
     y_l, pb_l, prg_l, db_l, drg_l, g_l = [], [], [], [], [], []
     m_l, h4e_l, align_l, srsc_l, hsr_l, sd_l = [], [], [], [], [], []
+    bre_l, bsc_l, hb_l, bc_l, pas_l, hpa_l = [], [], [], [], [], []
     w_folds: list[list[float]] = []
 
     for sp in splits:
@@ -892,6 +985,12 @@ def run_option_b_intraday_mtf(
         align_l.append(align_sc[te])
         srsc_l.append(sr_sc[te])
         hsr_l.append(has_sr[te])
+        bre_l.append(h4_env_re[te])
+        bsc_l.append(mtf_env_sc[te])
+        hb_l.append(has_mtf_env[te])
+        bc_l.append(env_align_arr[te])
+        pas_l.append(pa_sc_arr[te])
+        hpa_l.append(has_pa_arr[te])
         sd_l.append(same_day[te])
         w_folds.append(out_rg["rule_weights"])
 
@@ -906,6 +1005,12 @@ def run_option_b_intraday_mtf(
     align_all = np.concatenate(align_l)
     srsc_all = np.concatenate(srsc_l)
     hsr_all = np.concatenate(hsr_l) > 0.0
+    bre_all = np.concatenate(bre_l)
+    bsc_all = np.concatenate(bsc_l)
+    hb_all = np.concatenate(hb_l) > 0.0
+    bc_all = np.concatenate(bc_l)
+    pas_all = np.concatenate(pas_l)
+    hpa_all = np.concatenate(hpa_l) > 0.0
     sd_mask = np.concatenate(sd_l)
     ov_mask = ~sd_mask
 
@@ -915,6 +1020,10 @@ def run_option_b_intraday_mtf(
     gs, ms = g_all[sd_mask], m_all[sd_mask]
     h4es, aligns = h4e_all[sd_mask], align_all[sd_mask]
     srscs, hsrs = srsc_all[sd_mask], hsr_all[sd_mask]
+    bres, bscs, hbs, bcs, pass_, hpas = (
+        bre_all[sd_mask], bsc_all[sd_mask], hb_all[sd_mask],
+        bc_all[sd_mask], pas_all[sd_mask], hpa_all[sd_mask],
+    )
 
     br_sd = float(np.mean(ys))
     rule_dir_s = (aligns > 0.0).astype(int)
@@ -924,6 +1033,12 @@ def run_option_b_intraday_mtf(
     h4_bear_m = h4es < 0.0
     h4_any_m = h4es != 0.0
     confl_m = ms & (aligns != 0.0) & (drgs == rule_dir_s)
+    bre_m_s = bres != 0.0
+    ball_m_s = hbs & (bscs != 0.0)
+    bcode_m_s = bcs != 0.0
+    pa_m_s = hpas & (pass_ != 0.0)
+    env_pa_m_s = hbs | hpas
+    env_confl_m_s = ball_m_s & (drgs == (bscs > 0.0).astype(int))
     mean_w = np.mean(np.array(w_folds), axis=0)
 
     yo = y_all_te[ov_mask]
@@ -953,8 +1068,10 @@ def run_option_b_intraday_mtf(
 
     h4_y_l, h4_pb_l, h4_prg_l, h4_db_l, h4_drg_l, h4_g_l = [], [], [], [], [], []
     h4_m_l, h4_eng_l, h4_align_l, h4_srsc_l, h4_hsr_l = [], [], [], [], []
+    h4_bre_l, h4_bsc_l, h4_hb_l, h4_bc_l, h4_pas_l, h4_hpa_l = [], [], [], [], [], []
     no_y_l, no_pb_l, no_prg_l, no_db_l, no_drg_l = [], [], [], [], []
     no_m_l, no_eng_l, no_align_l, no_srsc_l, no_hsr_l = [], [], [], [], []
+    no_bre_l, no_bsc_l, no_hb_l, no_bc_l, no_pas_l, no_hpa_l = [], [], [], [], [], []
     w_folds_h4: list[list[float]] = []
 
     for sp in splits_h4:
@@ -997,6 +1114,12 @@ def run_option_b_intraday_mtf(
         h4_align_l.append(align_sc[te])
         h4_srsc_l.append(sr_sc[te])
         h4_hsr_l.append(has_sr[te])
+        h4_bre_l.append(h4_env_re[te])
+        h4_bsc_l.append(mtf_env_sc[te])
+        h4_hb_l.append(has_mtf_env[te])
+        h4_bc_l.append(env_align_arr[te])
+        h4_pas_l.append(pa_sc_arr[te])
+        h4_hpa_l.append(has_pa_arr[te])
         w_folds_h4.append(out_rg["rule_weights"])
 
         # Strictly non-overlapping step=4 evaluation grid within each test fold
@@ -1012,6 +1135,12 @@ def run_option_b_intraday_mtf(
         no_align_l.append(align_sc[te_no])
         no_srsc_l.append(sr_sc[te_no])
         no_hsr_l.append(has_sr[te_no])
+        no_bre_l.append(h4_env_re[te_no])
+        no_bsc_l.append(mtf_env_sc[te_no])
+        no_hb_l.append(has_mtf_env[te_no])
+        no_bc_l.append(env_align_arr[te_no])
+        no_pas_l.append(pa_sc_arr[te_no])
+        no_hpa_l.append(has_pa_arr[te_no])
 
     yh4 = np.concatenate(h4_y_l)
     pb_h4 = np.concatenate(h4_pb_l)
@@ -1024,6 +1153,12 @@ def run_option_b_intraday_mtf(
     align_h4 = np.concatenate(h4_align_l)
     srsc_h4 = np.concatenate(h4_srsc_l)
     hsr_h4 = np.concatenate(h4_hsr_l) > 0.0
+    bre_h4 = np.concatenate(h4_bre_l)
+    bsc_h4 = np.concatenate(h4_bsc_l)
+    hb_h4 = np.concatenate(h4_hb_l) > 0.0
+    bc_h4 = np.concatenate(h4_bc_l)
+    pas_h4 = np.concatenate(h4_pas_l)
+    hpa_h4 = np.concatenate(h4_hpa_l) > 0.0
     mean_w_h4 = np.mean(np.array(w_folds_h4), axis=0)
 
     y_no = np.concatenate(no_y_l)
@@ -1036,9 +1171,21 @@ def run_option_b_intraday_mtf(
     align_no = np.concatenate(no_align_l)
     srsc_no = np.concatenate(no_srsc_l)
     hsr_no = np.concatenate(no_hsr_l) > 0.0
+    bre_no = np.concatenate(no_bre_l)
+    bsc_no = np.concatenate(no_bsc_l)
+    hb_no = np.concatenate(no_hb_l) > 0.0
+    bc_no = np.concatenate(no_bc_l)
+    pas_no = np.concatenate(no_pas_l)
+    hpa_no = np.concatenate(no_hpa_l) > 0.0
 
-    h4_models = _build_h4_model_table(yh4, pb_h4, prg_h4, db_h4, drg_h4, m_h4, eng_h4, align_h4, srsc_h4, hsr_h4)
-    h4_no_models = _build_h4_model_table(y_no, pb_no, prg_no, db_no, drg_no, m_no, eng_no, align_no, srsc_no, hsr_no)
+    h4_models = _build_h4_model_table(
+        yh4, pb_h4, prg_h4, db_h4, drg_h4, m_h4, eng_h4, align_h4, srsc_h4, hsr_h4,
+        bre_h4, bsc_h4, bc_h4, pas_h4, hb_h4, hpa_h4,
+    )
+    h4_no_models = _build_h4_model_table(
+        y_no, pb_no, prg_no, db_no, drg_no, m_no, eng_no, align_no, srsc_no, hsr_no,
+        bre_no, bsc_no, bc_no, pas_no, hb_no, hpa_no,
+    )
 
     print(
         f"  [Option B2 | 4H->H4 Purged H=4] N={len(yh4)} (NonOverlap={len(y_no)}) | "
@@ -1069,12 +1216,19 @@ def run_option_b_intraday_mtf(
             "H4 Bearish Engulfing -> Next 1H Bear": _eval_subset(ys, np.zeros_like(ys), h4_bear_m, None, br_sd),
             "H4 Engulfing Rule Only (Combined)": _eval_subset(ys, (h4es > 0.0).astype(int), h4_any_m, h4es, br_sd),
             "SR/SBR/RBS/Trendline Rules Only": _eval_subset(ys, sr_dir_s, sr_dir_m, srscs, br_sd),
+            "LWMA(5/10) Envelope Pullback Re-Entry Only": _eval_subset(ys, (bres > 0.0).astype(int), bre_m_s, bres, br_sd),
+            "Volatility-Envelope Regime Setups Only": _eval_subset(ys, (bscs > 0.0).astype(int), ball_m_s, bscs, br_sd),
+            "Cascaded MTF Envelope Alignment Only": _eval_subset(ys, (bcs > 0.0).astype(int), bcode_m_s, bcs, br_sd),
+            "Microstructure PA (FVG/BOS/Sweep) Only": _eval_subset(ys, (pass_ > 0.0).astype(int), pa_m_s, pass_, br_sd),
             "All H4+1H Candlestick Rules Only": _eval_subset(ys, rule_dir_s, ms, aligns, br_sd),
             "Baseline 1H LSTM (No Rules)": _eval_subset(ys, dbs, None, pbs, br_sd),
             "Rule-Guided 4H->1H LSTM (All Same-Day)": _eval_subset(ys, drgs, None, prgs, br_sd),
             "Rule-Guided 4H->1H LSTM (H4 Engulfing)": _eval_subset(ys, drgs, h4_any_m, prgs, br_sd),
             "Rule-Guided 4H->1H LSTM (SR/Trendline)": _eval_subset(ys, drgs, hsrs, prgs, br_sd),
+            "Rule-Guided LSTM (Envelope Pullback Bars)": _eval_subset(ys, drgs, bre_m_s, prgs, br_sd),
+            "Rule-Guided LSTM (Envelope + PA Bars)": _eval_subset(ys, drgs, env_pa_m_s, prgs, br_sd),
             "Rule-Guided 4H->1H LSTM (All Patterns)": _eval_subset(ys, drgs, ms, prgs, br_sd),
+            "Envelope + LSTM Confluence": _eval_subset(ys, drgs, env_confl_m_s, prgs, br_sd),
             "MTF Confluence-Only (Rule + LSTM Agree)": _eval_subset(ys, drgs, confl_m, prgs, br_sd),
         },
         "h4_to_h4_meta": {
@@ -1117,46 +1271,48 @@ def save_summary_figure(payload: dict[str, Any], out_path: Path) -> None:
     )
     fig, axes = plt.subplots(1, 3, figsize=(18.6, 5.8), gridspec_kw={"width_ratios": [1.05, 1.25, 0.95]})
 
-    # Panel A — Option A Daily T+1 (Dataset B 2015-2026) + SR/Trendline
+    # Panel A — Option A Daily T+1 (Dataset B 2015-2026) + Envelope + PA + SR/TL
     ma = payload["option_a_daily"]["dataset_b_walkforward"]["models"]
     items_a = [
         ("Always-Up (Base)", "Always-Up\nBase"),
         ("All Engulfing Rules Only", "Engulfing\nOnly"),
+        ("LWMA(5/10) Envelope Pullback Re-Entry Only", "Env\nRe-Entry"),
+        ("Cascaded MTF Envelope Alignment Only", "MTF Env\nAlign"),
+        ("Microstructure PA (FVG/BOS/Sweep) Only", "PA: FVG/\nBOS/Swp"),
         ("SR/SBR/RBS/Trendline Rules Only", "SR/SBR/TL\nOnly"),
         ("Baseline LSTM (No Rules)", "Baseline\nLSTM"),
         ("Rule-Guided LSTM (All Bars)", "Rule-Guided\n(All)"),
-        ("Rule-Guided LSTM (SR/Trendline Bars)", "Rule-Guided\n(SR/TL)"),
-        ("Confluence-Only (LSTM + Pattern Agree)", "Confluence\nAgree"),
+        ("Rule-Guided LSTM (Envelope Pullback Bars)", "RG LSTM\n(Env Re)"),
     ]
     labels_a = [lbl for _, lbl in items_a]
     vals_a = [ma[k]["DirAcc_pct"] or 0.0 for k, _ in items_a]
-    cols_a = ["#f59e0b", "#64748b", "#0ea5e9", "#3b82f6", "#10b981", "#059669", "#8b5cf6"]
-    bars_a = axes[0].bar(labels_a, vals_a, color=cols_a, alpha=0.92, width=0.66)
+    cols_a = ["#f59e0b", "#64748b", "#ec4899", "#a855f7", "#06b6d4", "#0ea5e9", "#3b82f6", "#10b981", "#059669"]
+    bars_a = axes[0].bar(labels_a, vals_a, color=cols_a, alpha=0.92, width=0.68)
     axes[0].axhline(50.0, color="#ef4444", ls="--", lw=1.0, label="50% Coin Flip")
     axes[0].set_ylim(38, 66)
     axes[0].set_ylabel("Directional Accuracy (%)")
     axes[0].set_title(
-        f"Panel A — Option A: Daily T+1 + SR/Trendlines\n(Dataset B WF, N={payload['option_a_daily']['dataset_b_walkforward']['N_OOS']:,})",
+        f"Panel A — Option A: Daily T+1 (Envelope + PA + SR/TL)\n(Dataset B WF, N={payload['option_a_daily']['dataset_b_walkforward']['N_OOS']:,})",
         fontweight="bold",
-        fontsize=10.0,
+        fontsize=9.6,
     )
-    axes[0].tick_params(axis="x", labelsize=7.4)
+    axes[0].tick_params(axis="x", labelsize=6.6)
     for b, v in zip(bars_a, vals_a):
-        axes[0].text(b.get_x() + b.get_width() / 2, v + 0.45, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.2)
+        axes[0].text(b.get_x() + b.get_width() / 2, v + 0.45, f"{v:.1f}%", ha="center", va="bottom", fontsize=6.6)
 
     # Panel B — Option B Intraday: H4->1H (Same-Day) vs H4->H4 (Next 4H Purged)
     mb1 = payload["option_b_intraday_mtf"]["same_day_models"]
     mb4 = payload["option_b_intraday_mtf"]["h4_to_h4_models"]
     pairs_b = [
         ("Always-Up\nBase", "Always-Up (Same-Day 1H Base)", "Always-Up (H4 Base)"),
-        ("H4 Bull\nEngulf", "H4 Bullish Engulfing -> Next 1H Bull", "H4 Bullish Engulfing -> Next H4 Bull"),
-        ("H4 Bear\nEngulf", "H4 Bearish Engulfing -> Next 1H Bear", "H4 Bearish Engulfing -> Next H4 Bear"),
         ("H4 Engulf\nCombined", "H4 Engulfing Rule Only (Combined)", "H4 Engulfing Only (Combined)"),
+        ("Env\nRe-Entry", "LWMA(5/10) Envelope Pullback Re-Entry Only", "LWMA(5/10) Envelope Pullback Re-Entry Only"),
+        ("MTF Env\nAlign", "Cascaded MTF Envelope Alignment Only", "Cascaded MTF Envelope Alignment Only"),
+        ("PA: FVG/\nBOS/Swp", "Microstructure PA (FVG/BOS/Sweep) Only", "Microstructure PA (FVG/BOS/Sweep) Only"),
         ("SR/SBR/TL\nOnly", "SR/SBR/RBS/Trendline Rules Only", "H4 SR/SBR/RBS/Trendline Only"),
         ("Baseline\nLSTM", "Baseline 1H LSTM (No Rules)", "Baseline H4 LSTM (No Rules)"),
         ("Rule-Guided\n(All)", "Rule-Guided 4H->1H LSTM (All Same-Day)", "Rule-Guided H4->H4 LSTM (All Bars)"),
-        ("Rule-Guided\n(H4 Eng)", "Rule-Guided 4H->1H LSTM (H4 Engulfing)", "Rule-Guided H4->H4 LSTM (H4 Engulfing Bars)"),
-        ("Confluence\nAgree", "MTF Confluence-Only (Rule + LSTM Agree)", "H4 Confluence-Only (Rule + LSTM Agree)"),
+        ("RG LSTM\n(Env Re)", "Rule-Guided LSTM (Envelope Pullback Bars)", "Rule-Guided LSTM (Envelope Pullback Bars)"),
     ]
     x = np.arange(len(pairs_b))
     w = 0.37
@@ -1166,38 +1322,39 @@ def save_summary_figure(payload: dict[str, Any], out_path: Path) -> None:
     b4 = axes[1].bar(x + w / 2, vals_h4, width=w, color="#10b981", alpha=0.92, label="4H -> Next H4 (Purged H=4)")
     axes[1].axhline(50.0, color="#ef4444", ls="--", lw=1.0)
     axes[1].set_xticks(x)
-    axes[1].set_xticklabels([lbl for lbl, _, _ in pairs_b], fontsize=6.9)
+    axes[1].set_xticklabels([lbl for lbl, _, _ in pairs_b], fontsize=6.6)
     axes[1].set_ylim(38, 66)
     axes[1].set_title(
-        f"Panel B — Option B: Intraday 4H->1H vs 4H->H4 Follow-Through\n(730d 1H Bars; N_1H={payload['option_b_intraday_mtf']['N_same_day_OOS']:,}, N_H4={payload['option_b_intraday_mtf']['h4_to_h4_meta']['N_purged_OOS']:,})",
+        f"Panel B — Option B: Intraday 4H->1H vs 4H->H4\n(730d 1H Bars; N_1H={payload['option_b_intraday_mtf']['N_same_day_OOS']:,}, N_H4={payload['option_b_intraday_mtf']['h4_to_h4_meta']['N_purged_OOS']:,})",
         fontweight="bold",
-        fontsize=9.8,
+        fontsize=9.6,
     )
     axes[1].legend(loc="upper right", fontsize=7.5, framealpha=0.88)
     for bar, v in zip(b1, vals_1h):
-        axes[1].text(bar.get_x() + bar.get_width() / 2, v + 0.4, f"{v:.1f}", ha="center", va="bottom", fontsize=6.1, color="#1d4ed8")
+        axes[1].text(bar.get_x() + bar.get_width() / 2, v + 0.4, f"{v:.1f}", ha="center", va="bottom", fontsize=5.9, color="#1d4ed8")
     for bar, v in zip(b4, vals_h4):
-        axes[1].text(bar.get_x() + bar.get_width() / 2, v + 0.4, f"{v:.1f}", ha="center", va="bottom", fontsize=6.1, color="#047857")
+        axes[1].text(bar.get_x() + bar.get_width() / 2, v + 0.4, f"{v:.1f}", ha="center", va="bottom", fontsize=5.9, color="#047857")
 
     # Panel C — Learned AlgorithmicGuidanceLayer Pattern Weights (Daily vs Intraday)
     wd = payload["option_a_daily"]["dataset_b_walkforward"]["learned_rule_weights_avg"]
     wm = payload["option_b_intraday_mtf"]["h4_to_h4_meta"]["learned_rule_weights_avg"]
     keys_d = [
         "engulfing_sig",
-        "pinbar_sig",
-        "sr_support_bounce",
-        "sr_resist_reject",
+        "env_pullback_reentry_sig",
+        "env_band_breakout_sig",
+        "env_mtf_align_sig",
+        "fvg_fill_sig",
+        "bos_choch_sig",
         "sbr_rbs_flip_sig",
-        "trendline_sig",
     ]
     keys_m = [
         "h4_engulfing_sig",
-        "h1_engulfing_sig",
-        "mtf_engulfing_align",
-        "sr_support_bounce",
-        "sr_resist_reject",
-        "sbr_rbs_flip_sig",
-        "trendline_sig",
+        "h4_env_pullback_reentry_sig",
+        "h4_env_band_breakout_sig",
+        "h1_env_pullback_reentry_sig",
+        "h4_h1_env_mtf_align",
+        "h1_fvg_fill_sig",
+        "h1_bos_choch_sig",
     ]
     w_names = ["Daily: " + k.replace("_sig", "").replace("_", " ") for k in keys_d] + [
         "H4: " + k.replace("_sig", "").replace("_", " ") for k in keys_m
@@ -1208,17 +1365,17 @@ def save_summary_figure(payload: dict[str, Any], out_path: Path) -> None:
     axes[2].barh(y_pos, w_vals, color=w_cols, alpha=0.90)
     axes[2].axvline(0.0, color="#0f172a", lw=1.0)
     axes[2].set_yticks(y_pos)
-    axes[2].set_yticklabels(w_names, fontsize=7.4)
+    axes[2].set_yticklabels(w_names, fontsize=7.1)
     axes[2].invert_yaxis()
     axes[2].set_xlabel("Learned Weight (avg across WF folds)")
     axes[2].set_title(
-        "Panel C — Learned AlgorithmicGuidanceLayer\nPattern & SR/Trendline Weights",
+        "Panel C — Learned AlgorithmicGuidanceLayer\nVolatility-Envelope, PA & SR/TL Weights",
         fontweight="bold",
-        fontsize=10.0,
+        fontsize=9.6,
     )
 
     fig.suptitle(
-        "StockSentinel — Neuro-Symbolic Candlestick & SR/SBR/RBS/Trendline Guided LSTM (Daily T+1, 4H->1H & 4H->H4)",
+        "StockSentinel — Neuro-Symbolic Volatility-Envelope, Microstructure PA & MTF Guided LSTM",
         fontsize=12.4,
         fontweight="bold",
         y=0.99,
@@ -1252,11 +1409,11 @@ def main() -> None:
     df_b, enh_b = load_dataset_b()
     opt_a2 = _run_daily_walkforward_ablation(
         "Dataset_A_2016_2020_FinBERT", df_a, list(enh_a) + list(SENTIMENT_FEATURES),
-        initial_train_val=500, test_step=87, lookback=20, epochs=12, seed=42,
+        initial_train_val=500, test_step=87, lookback=20, epochs=10, seed=42,
     )
     opt_a3 = _run_daily_walkforward_ablation(
         "Dataset_B_2015_2026_Extended", df_b, list(enh_b),
-        initial_train_val=900, test_step=260, lookback=20, epochs=12, seed=42,
+        initial_train_val=900, test_step=260, lookback=20, epochs=10, seed=42,
     )
 
     print("[Rule-Guided LSTM] Option B: Intraday 4H -> 1H MTF walk-forward ablation...", flush=True)
@@ -1270,6 +1427,8 @@ def main() -> None:
             "layer_name": "AlgorithmicGuidanceLayer",
             "type": "Custom differentiable Keras Layer with hard zero-fallback mask",
             "engulfing_definition": "Stock-gap-aware body engulfing (prev opp candle, Close engulfs prev Open, Low/Open wraps prev Close)",
+            "envelope_channel_definition": "Strictly causal Bollinger–LWMA Volatility-Envelope & Dynamic Channel Framework (BB(20,2), LWMA(5/10) High/Low, EMA(50) macro regime, Overextension, Mean-Reversion Checkpoint, Momentum Depletion, Mid-Envelope Cross, Outer-Band Breakout, Pullback Re-Entry, and phase-strided non-overlapping HTF alignment)",
+            "microstructure_pa_definition": "Strictly causal Fair Value Gap (FVG) mitigation, Break of Structure / Change of Character (BOS/CHoCH), and Liquidity Sweep reclamation",
             "sr_sbr_rbs_trendline_definition": "Strictly causal confirmed pivot highs/lows (p=t-k confirmed at t using [p-k..t], k=3), Support/Resistance zones, SBR/RBS role flips, and rising/falling pivot trendlines",
             "mtf_definition": "Causal rolling 4-bar synthetic H4 candles vs immediately preceding non-overlapping 4-bar H4 candle, evaluated on both Next 1H (same-day) and Next H4 (H=4 purged & non-overlapping step=4)",
         },

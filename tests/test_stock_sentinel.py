@@ -920,6 +920,36 @@ class TestR7CandlestickGuidedLSTM(unittest.TestCase):
             atol=1e-12,
         )
 
+    def test_strict_causality_envelope_strided_htf_and_price_action(self) -> None:
+        from src.candlestick_rules import (
+            compute_envelope_channel_features,
+            compute_strided_htf_envelope,
+            detect_price_action_structure,
+        )
+
+        df_orig = _make_synthetic_ohlcv(n_days=220, end_price=215.0, seed=99)
+        t_cut = 140
+        df_mut = df_orig.copy()
+        df_mut.iloc[t_cut + 1 :, df_mut.columns.get_indexer(["Open", "High", "Low", "Close"])] *= 2.0
+        df_mut.iloc[t_cut + 1 :, df_mut.columns.get_loc("Volume")] *= 3.0
+
+        for name, fn in (
+            ("envelope", lambda d: compute_envelope_channel_features(d)),
+            ("htf_w1", lambda d: compute_strided_htf_envelope(d, stride=5, prefix="w1_")),
+            ("htf_h4", lambda d: compute_strided_htf_envelope(d, stride=4, prefix="h4_")),
+            ("pa", lambda d: detect_price_action_structure(d, pivot_k=3)),
+        ):
+            r_clean = fn(df_orig).iloc[: t_cut + 1]
+            r_mut = fn(df_mut).iloc[: t_cut + 1]
+            pd.testing.assert_frame_equal(
+                r_clean,
+                r_mut,
+                check_exact=False,
+                rtol=0.0,
+                atol=1e-12,
+                obj=name,
+            )
+
     def test_algorithmic_guidance_layer_zero_fallback_and_keras_reload(self) -> None:
         import tensorflow as tf
         from src.candlestick_rules import DAILY_RULE_FEATURES
@@ -1023,6 +1053,11 @@ class TestR7CandlestickGuidedLSTM(unittest.TestCase):
             self.assertIn(sub_k, opt_b, f"option_b_intraday_mtf missing {sub_k}")
             self.assertGreater(len(opt_b[sub_k]), 0)
         self.assertAlmostEqual(float(opt_b["max_gate_on_non_patterns"]), 0.0, places=6)
+        # Verify Volatility-Envelope & Microstructure PA rows are present across Option A & B
+        for req_key in ("LWMA(5/10) Envelope Pullback Re-Entry Only", "Microstructure PA (FVG/BOS/Sweep) Only", "Cascaded MTF Envelope Alignment Only"):
+            self.assertIn(req_key, opt_a["dataset_b_walkforward"]["models"])
+            self.assertIn(req_key, opt_b["same_day_models"])
+            self.assertIn(req_key, opt_b["h4_to_h4_models"])
 
         # Also validate standalone SR/SBR/RBS/Trendline study artifacts if present
         sr_json = PROJECT_ROOT / "results" / "sr_pattern_study.json"
@@ -1124,6 +1159,39 @@ class TestR7CandlestickGuidedLSTM(unittest.TestCase):
             "Colab notebook missing Section 12",
         )
         self.assertIn("candlestick_guided_metrics.json", nb_full)
+
+    def test_zero_forbidden_informal_terms_and_naming_hygiene(self) -> None:
+        import re
+        from docx import Document
+
+        forbidden_re = re.compile(
+            r"\b(bbma|oma\s*ally|csak|csm|mhv|tp\s*wajib|rre|rem|ree)\b|stocksentinel\s+v2",
+            re.IGNORECASE,
+        )
+        text_targets = [
+            PROJECT_ROOT / "README.md",
+            PROJECT_ROOT / "THESIS_CHAPTER_4_AND_5.md",
+            PROJECT_ROOT / "VIVA_DEFENSE_QA.md",
+            PROJECT_ROOT / "notebooks" / "StockSentinel_AAPL_LSTM_FinBERT.ipynb",
+            PROJECT_ROOT / "src" / "candlestick_rules.py",
+            PROJECT_ROOT / "src" / "rule_guided_lstm.py",
+            PROJECT_ROOT / "src" / "dashboard.py",
+        ]
+        for path in text_targets:
+            content = path.read_text(encoding="utf-8")
+            hits = sorted({m.group(0).lower() for m in forbidden_re.finditer(content)})
+            self.assertEqual(hits, [], f"Forbidden terms found in {path.name}: {hits}")
+
+        docx_path = PROJECT_ROOT / "StockSentinel_FYP_Thesis_Final_UiTM.docx"
+        doc = Document(str(docx_path))
+        parts = [p.text for p in doc.paragraphs]
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                for cell in row.cells:
+                    parts.append(cell.text)
+        docx_text = "\n".join(parts)
+        docx_hits = sorted({m.group(0).lower() for m in forbidden_re.finditer(docx_text)})
+        self.assertEqual(docx_hits, [], f"Forbidden terms found in thesis docx: {docx_hits}")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — Comprehensive Price + Direction Evaluation & Thesis Charts
+StockSentinel — Comprehensive Price + Direction Evaluation & Thesis Charts
 -----------------------------------------------------------------------------
 Computes BOTH:
   - Price Forecasting Metrics (Thesis FR7): RMSE (USD), MAE (USD), MAPE (%), R²

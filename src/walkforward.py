@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — Leak-Free Walk-Forward Backtester, Model Improvement Suite & Empirical Proof (R4)
+StockSentinel — Leak-Free Walk-Forward Backtester, Model Improvement Suite & Empirical Proof (R4)
 ---------------------------------------------------------------------------------------------------
 Implements:
   1. Expanding chronological walk-forward cross-validation on BOTH:

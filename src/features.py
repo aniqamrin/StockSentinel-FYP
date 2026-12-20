@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — Scale-Invariant Feature Engineering & Zero-Leakage Alignment
+StockSentinel — Scale-Invariant Feature Engineering & Zero-Leakage Alignment
 -------------------------------------------------------------------------------
 Fixes ALL data/feature flaws identified in the v1 (GLM 5.3) codebase audit:
   1. Recovers 100% of weekend & holiday headlines (382 dropped headlines = 25% of corpus!)

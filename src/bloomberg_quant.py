@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — Institutional Bloomberg Quant & Live Desk Modules
+StockSentinel — Institutional Bloomberg Quant & Live Desk Modules
 --------------------------------------------------------------------
 Experimental feature-branch extensions for the AAPL-only 1980s Bloomberg Terminal:
   1. <PORT>  Paper-Trading Portfolio Backtester & Risk Tear Sheet

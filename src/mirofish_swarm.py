@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — MiroFish-Inspired Multi-Agent Market Swarm Engine
+StockSentinel — MiroFish-Inspired Multi-Agent Market Swarm Engine
 --------------------------------------------------------------------
 Adapts the 5-stage MiroFish swarm intelligence prediction paradigm
 (github.com/666ghj/MiroFish) to financial market microstructure & AAPL

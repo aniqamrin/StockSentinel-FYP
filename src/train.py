@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — Regularized Dual-Head Stacked LSTM + Gated FinBERT Fusion
+StockSentinel — Regularized Dual-Head Stacked LSTM + Gated FinBERT Fusion
 ----------------------------------------------------------------------------
 Verified & tuned architecture:
   1. Right-sized Stacked 2-Layer LSTM (`64 -> 32`, Dropout 0.30, L2 1e-3, LayerNorm)

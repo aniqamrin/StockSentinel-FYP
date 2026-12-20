@@ -1,9 +1,9 @@
 """
-StockSentinel v2 — Google TimesFM 2.5 Zero-Shot & FinBERT Fusion Benchmark
+StockSentinel — Google TimesFM 2.5 Zero-Shot & FinBERT Fusion Benchmark
 --------------------------------------------------------------------------
 Benchmarks Google Research's Time Series Foundation Model
 (`google/timesfm-2.5-200m-pytorch`, 200M params, zero-shot + quantile head)
-directly against StockSentinel v2 (Dual-Head LSTM + ProsusAI FinBERT) on the
+directly against StockSentinel (Dual-Head LSTM + ProsusAI FinBERT) on the
 EXACT SAME 154-session chronological AAPL test window (2019-11-19 -> 2020-06-30).
 
 Evaluates two strictly zero-leakage TimesFM 2.5 variants:
