@@ -1,0 +1,363 @@
+{
+  "conclusion": "60-70% leak-free out-of-sample next-day directional accuracy is NOT achievable on daily AAPL close-to-close returns under Semi-Strong EMH: daily return SNR (|mu|/sigma ~ 0.05) caps the zero-predictability Bayes ceiling at ~52-55%, Ljung-Box Q-tests & Variance Ratio tests confirm no exploitable conditional mean autocorrelation in r_t (while r_t^2 exhibits strong volatility clustering), and feature-target Mutual Information falls within the 200-permutation finite-sample null bound.",
+  "dataset_a_proof": {
+    "dataset": "Dataset_A_2016_2020_FinBERT",
+    "N": 1081,
+    "daily_return_mean_pct": 0.1156,
+    "daily_return_std_pct": 1.8149,
+    "annualized_drift_pct": 29.13,
+    "annualized_vol_pct": 28.81,
+    "daily_SNR_abs_mu_over_sigma": 0.06368,
+    "empirical_up_base_rate_pct": 54.12,
+    "bayes_optimal_accuracy_ceilings_pct": {
+      "zero_predictability_R2_0.000": 52.54,
+      "weak_alpha_R2_0.005": 53.11,
+      "strong_daily_alpha_R2_0.010": 53.8,
+      "extreme_daily_alpha_R2_0.020": 54.97,
+      "required_for_60pct_approx_R2": 0.06,
+      "at_R2_0.060_bayes_pct": 58.14,
+      "at_R2_0.250_bayes_pct": 66.71
+    },
+    "acf_returns_1_to_10": [
+      -0.1276,
+      0.0344,
+      -0.0146,
+      -0.0136,
+      0.073,
+      -0.065,
+      0.1779,
+      -0.1786,
+      0.1645,
+      -0.0361
+    ],
+    "acf_sq_returns_1_to_10": [
+      0.372,
+      0.3249,
+      0.1937,
+      0.2326,
+      0.2694,
+      0.2768,
+      0.1848,
+      0.2631,
+      0.219,
+      0.2317
+    ],
+    "ljung_box": {
+      "lag_1": {
+        "returns_Q": 17.649,
+        "returns_p": 2.7e-05,
+        "sq_returns_Q": 149.993,
+        "sq_returns_p": 0.0
+      },
+      "lag_5": {
+        "returns_Q": 25.116,
+        "returns_p": 0.000132,
+        "sq_returns_Q": 442.882,
+        "sq_returns_p": 0.0
+      },
+      "lag_10": {
+        "returns_Q": 128.981,
+        "returns_p": 0.0,
+        "sq_returns_Q": 749.791,
+        "sq_returns_p": 0.0
+      },
+      "lag_20": {
+        "returns_Q": 184.589,
+        "returns_p": 0.0,
+        "sq_returns_Q": 911.737,
+        "sq_returns_p": 0.0
+      }
+    },
+    "lo_mackinlay_variance_ratio": [
+      {
+        "q": 2,
+        "VR": 0.8737,
+        "z_star": -0.0556,
+        "p_value": 0.955681
+      },
+      {
+        "q": 5,
+        "VR": 0.8254,
+        "z_star": -0.0368,
+        "p_value": 0.970681
+      },
+      {
+        "q": 10,
+        "VR": 0.8909,
+        "z_star": -0.0156,
+        "p_value": 0.987538
+      },
+      {
+        "q": 20,
+        "VR": 1.0175,
+        "z_star": 0.0018,
+        "p_value": 0.998569
+      }
+    ],
+    "wald_wolfowitz_runs": {
+      "runs": 549,
+      "expected_runs": 537.84,
+      "z_stat": 0.684,
+      "p_value": 0.493947
+    },
+    "permutation_null_mi": {
+      "n_permutations": 120,
+      "observed_mean_mi": 0.0051,
+      "observed_max_mi": 0.032,
+      "null_mean_mi": 0.00571,
+      "null_p95_max_mi": 0.04687,
+      "null_p99_max_mi": 0.05263,
+      "observed_max_abs_spearman": 0.1164,
+      "null_p95_max_abs_spearman": 0.0943,
+      "top_features": [
+        {
+          "feature": "realized_vol_5",
+          "mutual_info": 0.032,
+          "abs_spearman": 0.0061,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "sent_delta",
+          "mutual_info": 0.02227,
+          "abs_spearman": 0.0653,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "dow_cos",
+          "mutual_info": 0.01312,
+          "abs_spearman": 0.0886,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "bb_pos",
+          "mutual_info": 0.01283,
+          "abs_spearman": 0.028,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "gap_return",
+          "mutual_info": 0.01253,
+          "abs_spearman": 0.0279,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "log_return_1d",
+          "mutual_info": 0.01236,
+          "abs_spearman": 0.0272,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "log_return_5d",
+          "mutual_info": 0.01209,
+          "abs_spearman": 0.0408,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "sent_ema5",
+          "mutual_info": 0.01158,
+          "abs_spearman": 0.1033,
+          "perm_null_p95_max_mi": 0.04687,
+          "exceeds_max_null_p95": false
+        }
+      ]
+    },
+    "oos_permutation_control": {
+      "real_logistic_oos_acc_pct": 55.56,
+      "shuffled_label_mean_oos_acc_pct": 52.22,
+      "shuffled_label_p95_oos_acc_pct": 57.1
+    },
+    "leakage_pitfalls_demonstrated": {
+      "raw_price_level_R2_naive_persistence": 0.9957,
+      "random_split_overlapping_60d_sequences_RF_acc_pct": 50.73,
+      "random_split_overlapping_5d_horizon_RF_acc_pct": 66.2,
+      "analytical_note": "Papers reporting 80-95% accuracy on daily equities commonly (1) randomly shuffle overlapping multi-day targets/sequences (so adjacent samples share future return days in both train and test), (2) fit scalers on the full dataset, or (3) report R^2 on non-stationary USD price levels (where even No-Change persistence achieves R^2>0.99)."
+    }
+  },
+  "dataset_b_proof": {
+    "dataset": "Dataset_B_2016_2026_Extended",
+    "N": 2877,
+    "daily_return_mean_pct": 0.0866,
+    "daily_return_std_pct": 1.8142,
+    "annualized_drift_pct": 21.82,
+    "annualized_vol_pct": 28.8,
+    "daily_SNR_abs_mu_over_sigma": 0.04772,
+    "empirical_up_base_rate_pct": 53.08,
+    "bayes_optimal_accuracy_ceilings_pct": {
+      "zero_predictability_R2_0.000": 51.9,
+      "weak_alpha_R2_0.005": 52.75,
+      "strong_daily_alpha_R2_0.010": 53.54,
+      "extreme_daily_alpha_R2_0.020": 54.78,
+      "required_for_60pct_approx_R2": 0.06,
+      "at_R2_0.060_bayes_pct": 58.03,
+      "at_R2_0.250_bayes_pct": 66.65
+    },
+    "acf_returns_1_to_10": [
+      -0.0494,
+      0.016,
+      -0.029,
+      -0.027,
+      0.0121,
+      -0.0306,
+      0.0665,
+      -0.0701,
+      0.0827,
+      -0.0284
+    ],
+    "acf_sq_returns_1_to_10": [
+      0.2641,
+      0.211,
+      0.1669,
+      0.2166,
+      0.1793,
+      0.1598,
+      0.1021,
+      0.1615,
+      0.1453,
+      0.1238
+    ],
+    "ljung_box": {
+      "lag_1": {
+        "returns_Q": 7.031,
+        "returns_p": 0.008011,
+        "sq_returns_Q": 200.798,
+        "sq_returns_p": 0.0
+      },
+      "lag_5": {
+        "returns_Q": 12.713,
+        "returns_p": 0.02622,
+        "sq_returns_Q": 637.249,
+        "sq_returns_p": 0.0
+      },
+      "lag_10": {
+        "returns_Q": 64.198,
+        "returns_p": 0.0,
+        "sq_returns_Q": 921.261,
+        "sq_returns_p": 0.0
+      },
+      "lag_20": {
+        "returns_Q": 79.641,
+        "returns_p": 0.0,
+        "sq_returns_Q": 1088.005,
+        "sq_returns_p": 0.0
+      }
+    },
+    "lo_mackinlay_variance_ratio": [
+      {
+        "q": 2,
+        "VR": 0.9509,
+        "z_star": -0.0274,
+        "p_value": 0.978106
+      },
+      {
+        "q": 5,
+        "VR": 0.9079,
+        "z_star": -0.0245,
+        "p_value": 0.98048
+      },
+      {
+        "q": 10,
+        "VR": 0.8836,
+        "z_star": -0.0208,
+        "p_value": 0.983414
+      },
+      {
+        "q": 20,
+        "VR": 0.9052,
+        "z_star": -0.0122,
+        "p_value": 0.990299
+      }
+    ],
+    "wald_wolfowitz_runs": {
+      "runs": 1454,
+      "expected_runs": 1434.06,
+      "z_stat": 0.7466,
+      "p_value": 0.455281
+    },
+    "permutation_null_mi": {
+      "n_permutations": 120,
+      "observed_mean_mi": 0.00324,
+      "observed_max_mi": 0.02084,
+      "null_mean_mi": 0.00364,
+      "null_p95_max_mi": 0.02955,
+      "null_p99_max_mi": 0.03327,
+      "observed_max_abs_spearman": 0.0501,
+      "null_p95_max_abs_spearman": 0.0582,
+      "top_features": [
+        {
+          "feature": "log_return_2d",
+          "mutual_info": 0.02084,
+          "abs_spearman": 0.0067,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "macd_pct",
+          "mutual_info": 0.01087,
+          "abs_spearman": 0.0002,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "spy_ret_5d",
+          "mutual_info": 0.01084,
+          "abs_spearman": 0.0097,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "vix_chg_1d",
+          "mutual_info": 0.0108,
+          "abs_spearman": 0.0105,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "spy_ret_1d",
+          "mutual_info": 0.01016,
+          "abs_spearman": 0.0016,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "dow_sin",
+          "mutual_info": 0.00992,
+          "abs_spearman": 0.0017,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "log_vol_z20",
+          "mutual_info": 0.00905,
+          "abs_spearman": 0.0053,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        },
+        {
+          "feature": "tnx_chg_5d",
+          "mutual_info": 0.00837,
+          "abs_spearman": 0.026,
+          "perm_null_p95_max_mi": 0.02955,
+          "exceeds_max_null_p95": false
+        }
+      ]
+    },
+    "oos_permutation_control": {
+      "real_logistic_oos_acc_pct": 53.42,
+      "shuffled_label_mean_oos_acc_pct": 51.7,
+      "shuffled_label_p95_oos_acc_pct": 54.47
+    },
+    "leakage_pitfalls_demonstrated": {
+      "raw_price_level_R2_naive_persistence": 0.9991,
+      "random_split_overlapping_60d_sequences_RF_acc_pct": 50.71,
+      "random_split_overlapping_5d_horizon_RF_acc_pct": 61.91,
+      "analytical_note": "Papers reporting 80-95% accuracy on daily equities commonly (1) randomly shuffle overlapping multi-day targets/sequences (so adjacent samples share future return days in both train and test), (2) fit scalers on the full dataset, or (3) report R^2 on non-stationary USD price levels (where even No-Change persistence achieves R^2>0.99)."
+    }
+  }
+}

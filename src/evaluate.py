@@ -41,13 +41,26 @@ def compute_price_and_dir_metrics(
 
     y_dir_true = (y_true > prev).astype(int)
     # Compute Directional & Balanced Accuracy directly from the predicted next-day close
-    # sign(P_hat_{t+1} - P_t), matching Thesis Section 3.7.2 across all models apples-to-apples!
+    # sign(P_hat_{t+1} - P_t) (i.e. ret_out sign), matching Thesis Section 3.7.2 apples-to-apples!
     y_dir_pred = (y_pred > prev).astype(int)
     if pred_dir_prob is not None:
         probs = np.asarray(pred_dir_prob, dtype=float)
         auc = float(roc_auc_score(y_dir_true, probs)) if len(np.unique(y_dir_true)) > 1 else float("nan")
+        y_dh_pred = (probs >= float(threshold)).astype(int)
+        dh_dir_acc = round(float(np.mean(y_dh_pred == y_dir_true) * 100.0), 2)
+        dh_bal_acc = round(float(balanced_accuracy_score(y_dir_true, y_dh_pred) * 100.0), 2)
+        dh_f1_up = round(float(f1_score(y_dir_true, y_dh_pred, zero_division=0)), 4)
+        dh_up_share = round(float(np.mean(y_dh_pred) * 100.0), 1)
+        dh_cm = confusion_matrix(y_dir_true, y_dh_pred, labels=[0, 1]).tolist()
+        dh_thr = round(float(threshold), 4)
     else:
         auc = float("nan")
+        dh_dir_acc = None
+        dh_bal_acc = None
+        dh_f1_up = None
+        dh_up_share = None
+        dh_cm = None
+        dh_thr = None
 
     dir_acc = float(np.mean(y_dir_pred == y_dir_true) * 100.0)
     bal_acc = float(balanced_accuracy_score(y_dir_true, y_dir_pred) * 100.0)
@@ -66,6 +79,12 @@ def compute_price_and_dir_metrics(
         "ROC_AUC": round(auc, 4) if np.isfinite(auc) else None,
         "Up_Pred_Share_pct": round(up_share, 1),
         "Confusion_Matrix": cm,
+        "DirHead_Directional_Accuracy_pct": dh_dir_acc,
+        "DirHead_Balanced_Accuracy_pct": dh_bal_acc,
+        "DirHead_F1_Up": dh_f1_up,
+        "DirHead_Up_Pred_Share_pct": dh_up_share,
+        "DirHead_Confusion_Matrix": dh_cm,
+        "DirHead_Threshold": dh_thr,
         "N": int(len(y_true)),
     }
 
@@ -127,6 +146,13 @@ def evaluate_all_models(
         ablation["mae_improvement_usd"] = round(mb["MAE"] - mh["MAE"], 4)
         ablation["dir_acc_gain_pp"] = round(mh["Directional_Accuracy_pct"] - mb["Directional_Accuracy_pct"], 2)
         ablation["bal_acc_gain_pp"] = round(mh["Balanced_Accuracy_pct"] - mb["Balanced_Accuracy_pct"], 2)
+        if mh.get("DirHead_Directional_Accuracy_pct") is not None and mb.get("DirHead_Directional_Accuracy_pct") is not None:
+            ablation["dirhead_dir_acc_gain_pp"] = round(
+                mh["DirHead_Directional_Accuracy_pct"] - mb["DirHead_Directional_Accuracy_pct"], 2
+            )
+            ablation["dirhead_bal_acc_gain_pp"] = round(
+                mh["DirHead_Balanced_Accuracy_pct"] - mb["DirHead_Balanced_Accuracy_pct"], 2
+            )
         if mh["ROC_AUC"] is not None and mb["ROC_AUC"] is not None:
             ablation["auc_gain"] = round(mh["ROC_AUC"] - mb["ROC_AUC"], 4)
 

@@ -24,9 +24,28 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from src.data_collection import FinBERTScorer, parse_pasted_headlines
+from src.data_collection import FinBERTScorer, fetch_recent_ohlcv, parse_pasted_headlines
 from src.features import SENTIMENT_FEATURES, STATIONARY_PRICE_FEATURES
 from src.train import returns_to_prices
+
+
+def _safe_positive_price(val: Any, fallback: float) -> tuple[float, bool]:
+    """Return (valid_positive_float, used_fallback)."""
+    try:
+        fb = float(fallback)
+    except Exception:
+        fb = 100.0
+    if not (math.isfinite(fb) and fb > 0):
+        fb = 100.0
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return fb, True
+    try:
+        num = float(val)
+        if math.isfinite(num) and num > 0:
+            return num, False
+    except Exception:
+        pass
+    return fb, True
 
 # 1980s Bloomberg Terminal Color Tokens
 BB_BLACK = "#000000"
@@ -293,13 +312,13 @@ def run_explainable_ai(
     2) Real batched 9x9 Neural Decision Surface sweeping FinBERT Sentiment [-1, +1]
        against Recent 5-Day Return Momentum [-6%, +6%].
     """
-    today_p = float(today_price) if today_price and today_price > 0 else float(merged_df["Close"].iloc[-1])
+    today_p, used_price_fb = _safe_positive_price(today_price, float(merged_df["Close"].iloc[-1]))
     parsed = parse_pasted_headlines(headlines_text)
-    if len(parsed) == 0:
-        parsed = pd.DataFrame({"headline": ["Apple posts steady quarterly revenue in line with estimates"]})
 
-    scored = finbert_scorer.score_texts(parsed["headline"].tolist())
     win_base = merged_df.tail(lookback).copy()
+    for col in SENTIMENT_FEATURES:
+        if col not in win_base.columns:
+            win_base[col] = 0.0
     prev_ema3 = float(win_base["sent_ema3"].iloc[-2]) if len(win_base) >= 2 else 0.0
     prev_ema5 = float(win_base["sent_ema5"].iloc[-2]) if len(win_base) >= 2 else 0.0
     idx_last = win_base.index[-1]
@@ -331,73 +350,93 @@ def run_explainable_ai(
         s_scaled = np.clip(sent_scaler.transform(w[SENTIMENT_FEATURES].to_numpy(dtype=np.float64)), -8.0, 8.0)
         return s_scaled[-1].astype(np.float32)
 
-    # Batch: [0]=Full set, [1]=No news baseline, [2..N+1]=Leave-One-Out for each headline
-    s_batch = [_sent_row(scored), _sent_row(scored.iloc[0:0])]
-    for i in range(len(scored)):
-        loo_df = scored.drop(scored.index[i])
-        s_batch.append(_sent_row(loo_df))
+    if len(parsed) > 0:
+        scored = finbert_scorer.score_texts(parsed["headline"].tolist())
+        # Batch: [0]=Full set, [1]=No news baseline, [2..N+1]=Leave-One-Out for each headline
+        s_batch = [_sent_row(scored), _sent_row(scored.iloc[0:0])]
+        for i in range(len(scored)):
+            loo_df = scored.drop(scored.index[i])
+            s_batch.append(_sent_row(loo_df))
 
-    n_b = len(s_batch)
-    X_batch = np.repeat(P_win[np.newaxis, :, :], n_b, axis=0)
-    S_batch = np.stack(s_batch, axis=0)
-    preds = hybrid_model.predict([X_batch, S_batch], verbose=0)
-    rets = preds["ret_out"].ravel().astype(float)
-    probs = preds["dir_out"].ravel().astype(float)
-    prices = returns_to_prices(np.full(n_b, today_p), rets, is_pct=True)
+        n_b = len(s_batch)
+        X_batch = np.repeat(P_win[np.newaxis, :, :], n_b, axis=0)
+        S_batch = np.stack(s_batch, axis=0)
+        preds = hybrid_model.predict([X_batch, S_batch], verbose=0)
+        rets = preds["ret_out"].ravel().astype(float)
+        probs = preds["dir_out"].ravel().astype(float)
+        prices = returns_to_prices(np.full(n_b, today_p), rets, is_pct=True)
 
-    full_price = float(prices[0])
-    full_prob = float(probs[0])
-    no_news_price = float(prices[1])
-    total_sent_alpha = full_price - no_news_price
+        full_price = float(prices[0])
+        full_prob = float(probs[0])
+        no_news_price = float(prices[1])
+        total_sent_alpha = full_price - no_news_price
 
-    loo_rows = []
-    for i in range(len(scored)):
-        hl = str(scored["headline"].iloc[i])
-        sc = float(scored["sentiment_score"].iloc[i])
-        lbl = str(scored["label"].iloc[i])
-        p_without = float(prices[2 + i])
-        usd_impact = full_price - p_without
-        prob_impact = (full_prob - float(probs[2 + i])) * 100.0
-        loo_rows.append(
-            {
-                "HEADLINE": hl[:82] + ("..." if len(hl) > 82 else ""),
-                "FINBERT": round(sc, 3),
-                "POLARITY": lbl.upper(),
-                "USD IMPACT ($)": round(usd_impact, 4),
-                "P(UP) SHIFT (pp)": round(prob_impact, 2),
-            }
+        loo_rows = []
+        for i in range(len(scored)):
+            hl = str(scored["headline"].iloc[i])
+            sc = float(scored["sentiment_score"].iloc[i])
+            lbl = str(scored["label"].iloc[i])
+            p_without = float(prices[2 + i])
+            usd_impact = full_price - p_without
+            prob_impact = (full_prob - float(probs[2 + i])) * 100.0
+            loo_rows.append(
+                {
+                    "HEADLINE": hl[:82] + ("..." if len(hl) > 82 else ""),
+                    "FINBERT": round(sc, 3),
+                    "POLARITY": lbl.upper(),
+                    "USD IMPACT ($)": round(usd_impact, 4),
+                    "P(UP) SHIFT (pp)": round(prob_impact, 2),
+                }
+            )
+        loo_df = pd.DataFrame(loo_rows).sort_values("USD IMPACT ($)", key=np.abs, ascending=False)
+
+        short_lbls = [f"H{k+1}: {h[:40]}..." if len(h) > 40 else f"H{k+1}: {h}" for k, h in enumerate(loo_df["HEADLINE"])]
+        impacts = loo_df["USD IMPACT ($)"].tolist()
+        bar_clrs = [BB_GREEN if v >= 0 else BB_RED for v in impacts]
+
+        fig_loo = go.Figure(
+            go.Bar(
+                y=short_lbls,
+                x=impacts,
+                orientation="h",
+                marker_color=bar_clrs,
+                text=[f"{v:+.3f}" for v in impacts],
+                textposition="outside",
+                textfont=dict(family=BB_MONO, size=9.5, color=BB_WHITE),
+            )
         )
-    loo_df = pd.DataFrame(loo_rows).sort_values("USD IMPACT ($)", key=np.abs, ascending=False)
-
-    # Waterfall / Attribution Horizontal Bar Chart
-    short_lbls = [f"H{k+1}: {h[:40]}..." if len(h) > 40 else f"H{k+1}: {h}" for k, h in enumerate(loo_df["HEADLINE"])]
-    impacts = loo_df["USD IMPACT ($)"].tolist()
-    bar_clrs = [BB_GREEN if v >= 0 else BB_RED for v in impacts]
-
-    fig_loo = go.Figure(
-        go.Bar(
-            y=short_lbls,
-            x=impacts,
-            orientation="h",
-            marker_color=bar_clrs,
-            text=[f"{v:+.3f}" for v in impacts],
-            textposition="outside",
-            textfont=dict(family=BB_MONO, size=9.5, color=BB_WHITE),
+        fb_note = f" [FALLBACK ANCHOR ${today_p:.2f}]" if used_price_fb else ""
+        fig_loo.update_layout(
+            title=dict(
+                text=f"LEAVE-ONE-OUT HEADLINE USD ATTRIBUTION (TOTAL SENTIMENT ALPHA: {total_sent_alpha:+.2f}){fb_note}",
+                font=dict(family=BB_MONO, size=11, color=BB_AMBER),
+            ),
+            paper_bgcolor=BB_BLACK,
+            plot_bgcolor=BB_PANEL,
+            height=340,
+            margin=dict(l=220, r=42, t=40, b=34),
+            font=dict(family=BB_MONO, size=9.5, color=BB_WHITE),
+            xaxis=dict(title="MARGINAL DOLLAR IMPACT ON T+1 FORECAST ($)", gridcolor=BB_GRID, zerolinecolor=BB_AMBER),
+            yaxis=dict(autorange="reversed", gridcolor=BB_GRID),
         )
-    )
-    fig_loo.update_layout(
-        title=dict(
-            text=f"LEAVE-ONE-OUT HEADLINE USD ATTRIBUTION (TOTAL SENTIMENT ALPHA: {total_sent_alpha:+.2f})",
-            font=dict(family=BB_MONO, size=11, color=BB_AMBER),
-        ),
-        paper_bgcolor=BB_BLACK,
-        plot_bgcolor=BB_PANEL,
-        height=340,
-        margin=dict(l=220, r=42, t=40, b=34),
-        font=dict(family=BB_MONO, size=9.5, color=BB_WHITE),
-        xaxis=dict(title="MARGINAL DOLLAR IMPACT ON T+1 FORECAST ($)", gridcolor=BB_GRID, zerolinecolor=BB_AMBER),
-        yaxis=dict(autorange="reversed", gridcolor=BB_GRID),
-    )
+    else:
+        empty_s = _sent_row(pd.DataFrame())
+        preds0 = hybrid_model.predict([P_win[np.newaxis, :, :], empty_s[np.newaxis, :]], verbose=0)
+        no_news_price = float(returns_to_prices(np.array([today_p]), preds0["ret_out"].ravel(), is_pct=True)[0])
+        full_price = no_news_price
+        total_sent_alpha = 0.0
+        loo_df = pd.DataFrame(columns=["HEADLINE", "FINBERT", "POLARITY", "USD IMPACT ($)", "P(UP) SHIFT (pp)"])
+        fig_loo = go.Figure()
+        fig_loo.add_annotation(
+            text="NO HEADLINES PROVIDED — PASTE HEADLINES OR CLICK FETCH LIVE NEWS",
+            x=0.5, y=0.5, xref="paper", yref="paper", showarrow=False,
+            font=dict(family=BB_MONO, size=12, color=BB_AMBER),
+        )
+        fig_loo.update_layout(
+            title=dict(text="LEAVE-ONE-OUT HEADLINE USD ATTRIBUTION (AWAITING HEADLINES)", font=dict(family=BB_MONO, size=11, color=BB_AMBER)),
+            paper_bgcolor=BB_BLACK, plot_bgcolor=BB_PANEL, height=340, margin=dict(l=40, r=40, t=40, b=34),
+            xaxis=dict(visible=False), yaxis=dict(visible=False),
+        )
 
     # 2D Neural Decision Boundary Heatmap (9 x 9 batched forward pass!)
     sent_grid = np.linspace(-0.95, 0.95, 9)
@@ -481,7 +520,7 @@ def run_monte_carlo_risk(
 ) -> dict[str, Any]:
     """1,000-path Geometric Brownian Motion Monte Carlo fan cone anchored to LSTM drift."""
     rng = np.random.default_rng(seed)
-    p0 = float(anchor_price) if anchor_price and anchor_price > 0 else float(merged_df["Close"].iloc[-1])
+    p0, _ = _safe_positive_price(anchor_price, float(merged_df["Close"].iloc[-1]))
     h_days = int(np.clip(horizon_days, 3, 30))
     n_p = int(np.clip(n_paths, 200, 3000))
 
@@ -593,10 +632,17 @@ def run_monte_carlo_risk(
     return {"kpi_html": kpi_html, "figure": fig}
 
 
-def fetch_live_options_smile(fallback_price: float = 230.0) -> tuple[str, go.Figure]:
+def fetch_live_options_smile(fallback_price: float | None = None) -> tuple[str, go.Figure]:
     """Fetch live AAPL nearest-expiry Options Chain via yfinance and plot IV Smile + OI Wall."""
     source_label = "LIVE YAHOO FINANCE OPTIONS FEED"
-    spot = float(fallback_price)
+    resolved_fb, used_fb = _safe_positive_price(fallback_price, -1.0)
+    if used_fb:
+        try:
+            ohlcv = fetch_recent_ohlcv("AAPL", sessions_needed=65)
+            resolved_fb = float(ohlcv["latest_close"])
+        except Exception:
+            resolved_fb = 100.0
+    spot = resolved_fb
     expiry = "NEAREST EXPIRY"
     calls_df = None
     puts_df = None
@@ -613,7 +659,7 @@ def fetch_live_options_smile(fallback_price: float = 230.0) -> tuple[str, go.Fig
             puts_df = chain.puts.copy()
             h = tk.history(period="5d")
             if h is not None and len(h) > 0:
-                spot = float(h["Close"].iloc[-1])
+                spot, _ = _safe_positive_price(float(h["Close"].iloc[-1]), resolved_fb)
     except Exception:
         calls_df = None
         puts_df = None
@@ -703,11 +749,12 @@ def fetch_live_options_smile(fallback_price: float = 230.0) -> tuple[str, go.Fig
 # ===========================================================================
 # 4. <DES> / <ERN> LIVE AAPL INSTITUTIONAL TEAR SHEET & EPS SURPRISE
 # ===========================================================================
-def fetch_aapl_company_desk() -> tuple[str, go.Figure, pd.DataFrame]:
+def fetch_aapl_company_desk(fallback_price: float | None = None) -> tuple[str, go.Figure, pd.DataFrame]:
     """Fetch real-time AAPL fundamentals, analyst targets, and quarterly EPS surprises via yfinance."""
     info: dict[str, Any] = {}
     eps_df = None
     source = "LIVE YAHOO FINANCE FUNDAMENTALS"
+    fb_spot, _ = _safe_positive_price(fallback_price, 100.0)
     try:
         import yfinance as yf
 
@@ -731,23 +778,23 @@ def fetch_aapl_company_desk() -> tuple[str, go.Figure, pd.DataFrame]:
         info = {}
 
     if not info:
-        source = "CACHED AAPL INSTITUTIONAL SNAPSHOT (CLICK REFRESH WHEN ONLINE)"
+        source = "OFFLINE FUNDAMENTALS SNAPSHOT (CLICK REFRESH WHEN ONLINE)"
         info = {
             "shortName": "Apple Inc.",
             "sector": "Technology",
             "industry": "Consumer Electronics",
-            "currentPrice": 230.00,
-            "marketCap": 3_480_000_000_000,
-            "trailingPE": 34.2,
-            "forwardPE": 29.8,
-            "beta": 1.24,
-            "fiftyTwoWeekLow": 164.08,
-            "fiftyTwoWeekHigh": 237.49,
-            "grossMargins": 0.462,
-            "operatingMargins": 0.312,
-            "targetMeanPrice": 244.50,
-            "recommendationKey": "buy",
-            "dividendYield": 0.0044,
+            "currentPrice": fb_spot,
+            "marketCap": None,
+            "trailingPE": None,
+            "forwardPE": None,
+            "beta": None,
+            "fiftyTwoWeekLow": None,
+            "fiftyTwoWeekHigh": None,
+            "grossMargins": None,
+            "operatingMargins": None,
+            "targetMeanPrice": None,
+            "recommendationKey": "N/A",
+            "dividendYield": None,
         }
 
     if eps_df is None or len(eps_df) == 0:
@@ -770,7 +817,7 @@ def fetch_aapl_company_desk() -> tuple[str, go.Figure, pd.DataFrame]:
 
     mcap_t = info.get("marketCap")
     mcap_str = f"${mcap_t / 1e12:.2f}T" if isinstance(mcap_t, (int, float)) and mcap_t > 0 else "N/A"
-    price = info.get("currentPrice") or info.get("regularMarketPrice") or 230.0
+    price = info.get("currentPrice") or info.get("regularMarketPrice") or fb_spot
     target = info.get("targetMeanPrice")
     upside = f"{(target / price - 1) * 100:+.1f}%" if (target and price) else "N/A"
     rec = str(info.get("recommendationKey", "BUY")).upper()
@@ -840,6 +887,7 @@ def execute_bloomberg_command(cmd_raw: str) -> str:
         "XAI": ("TAB 6 — EXPLAINABLE AI LAB <XAI>", "Leave-One-Out headline USD attribution waterfall & 2D LSTM neural decision boundary."),
         "OVME": ("TAB 7 — RISK & OPTIONS DESK <OVME>", "1,000-path Monte Carlo fan cone, VaR/CVaR (95%) & live AAPL Options IV Smile / Max Pain."),
         "DES": ("TAB 8 — COMPANY DESK <DES>/<ERN>", "Live AAPL institutional valuation multiples, analyst target consensus & EPS surprises."),
+        "PAT": ("TAB 9 — CANDLESTICK & 4H->1H MTF <PAT>", "Neuro-symbolic AlgorithmicGuidanceLayer, H4->1H & H4->H4 Engulfing, SR/SBR/RBS & Trendlines."),
     }
     matched = None
     for key in routes:
@@ -863,7 +911,8 @@ def execute_bloomberg_command(cmd_raw: str) -> str:
         f"<span style='color:#00e676;'>PORT</span> ($10k Desk) | "
         f"<span style='color:#00e676;'>XAI</span> (Headline LOO) | "
         f"<span style='color:#00e676;'>OVME</span> (Monte Carlo/Options) | "
-        f"<span style='color:#00e676;'>DES</span> (Fundamentals/EPS)</div>"
+        f"<span style='color:#00e676;'>DES</span> (Fundamentals/EPS) | "
+        f"<span style='color:#00e676;'>PAT</span> (Candlestick/4H->1H MTF)</div>"
     )
 
 

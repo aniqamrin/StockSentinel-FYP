@@ -20,6 +20,21 @@
           67
         ]
       ],
+      "DirHead_Directional_Accuracy_pct": 51.95,
+      "DirHead_Balanced_Accuracy_pct": 51.42,
+      "DirHead_F1_Up": 0.5647,
+      "DirHead_Up_Pred_Share_pct": 55.2,
+      "DirHead_Confusion_Matrix": [
+        [
+          32,
+          37
+        ],
+        [
+          37,
+          48
+        ]
+      ],
+      "DirHead_Threshold": 0.48,
       "N": 154
     },
     "LSTM-Only (Baseline)": {
@@ -42,6 +57,21 @@
           75
         ]
       ],
+      "DirHead_Directional_Accuracy_pct": 55.19,
+      "DirHead_Balanced_Accuracy_pct": 53.41,
+      "DirHead_F1_Up": 0.6349,
+      "DirHead_Up_Pred_Share_pct": 67.5,
+      "DirHead_Confusion_Matrix": [
+        [
+          25,
+          44
+        ],
+        [
+          25,
+          60
+        ]
+      ],
+      "DirHead_Threshold": 0.505,
       "N": 154
     },
     "SVR (Baseline)": {
@@ -64,6 +94,12 @@
           42
         ]
       ],
+      "DirHead_Directional_Accuracy_pct": null,
+      "DirHead_Balanced_Accuracy_pct": null,
+      "DirHead_F1_Up": null,
+      "DirHead_Up_Pred_Share_pct": null,
+      "DirHead_Confusion_Matrix": null,
+      "DirHead_Threshold": null,
       "N": 154
     },
     "ARIMA (Baseline)": {
@@ -86,6 +122,12 @@
           85
         ]
       ],
+      "DirHead_Directional_Accuracy_pct": null,
+      "DirHead_Balanced_Accuracy_pct": null,
+      "DirHead_F1_Up": null,
+      "DirHead_Up_Pred_Share_pct": null,
+      "DirHead_Confusion_Matrix": null,
+      "DirHead_Threshold": null,
       "N": 154
     },
     "No-Change Benchmark": {
@@ -108,6 +150,12 @@
           0
         ]
       ],
+      "DirHead_Directional_Accuracy_pct": null,
+      "DirHead_Balanced_Accuracy_pct": null,
+      "DirHead_F1_Up": null,
+      "DirHead_Up_Pred_Share_pct": null,
+      "DirHead_Confusion_Matrix": null,
+      "DirHead_Threshold": null,
       "N": 154
     }
   },
@@ -118,6 +166,8 @@
     "mae_improvement_usd": 0.0199,
     "dir_acc_gain_pp": 2.59,
     "bal_acc_gain_pp": 3.99,
+    "dirhead_dir_acc_gain_pp": -3.24,
+    "dirhead_bal_acc_gain_pp": -1.99,
     "auc_gain": 0.0019
   }
 }

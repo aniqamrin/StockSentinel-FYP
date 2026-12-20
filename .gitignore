@@ -2,6 +2,7 @@
 .venv/
 venv/
 .mpl_cache/
+.gradio/
 __pycache__/
 *.py[cod]
 *$py.class

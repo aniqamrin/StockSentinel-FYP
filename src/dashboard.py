@@ -1,5 +1,5 @@
 """
-StockSentinel v2 — BLOOMBERG TERMINAL EDITION (Gradio + Plotly)
+StockSentinel — BLOOMBERG TERMINAL EDITION (Gradio + Plotly)
 ---------------------------------------------------------------
 Authentic 1980s / institutional Bloomberg Terminal aesthetic:
   - Pitch-black #000000 canvas, #0a0a0a tiled panels, 0px border-radius, 1px hairline borders
@@ -12,6 +12,8 @@ Authentic 1980s / institutional Bloomberg Terminal aesthetic:
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +30,20 @@ from src.bloomberg_quant import (
     run_monte_carlo_risk,
     run_portfolio_backtest,
 )
-from src.data_collection import FinBERTScorer, parse_pasted_headlines
+import src.candlestick_rules as candlestick_rules
+from src.candlestick_rules import (
+    DEFAULT_1H_CACHE_PATH,
+    compute_candlestick_features,
+    compute_intraday_mtf_features,
+    describe_latest_pattern,
+    fetch_intraday_1h_ohlcv,
+)
+from src.data_collection import (
+    FinBERTScorer,
+    fetch_live_financial_news,
+    fetch_recent_ohlcv,
+    parse_pasted_headlines,
+)
 from src.features import SENTIMENT_FEATURES, STATIONARY_PRICE_FEATURES
 from src.mirofish_swarm import (
     SHOCK_PRESETS,
@@ -572,24 +587,56 @@ def make_sentiment_gauge(score: float) -> go.Figure:
     return fig
 
 
+def _parse_valid_price(val, fallback: float) -> tuple[float, str | None]:
+    """Validate manual price input; fall back cleanly on None, NaN, inf, or <= 0."""
+    try:
+        fb = round(float(fallback), 2)
+    except Exception:
+        fb = 100.0
+    if not (math.isfinite(fb) and fb > 0):
+        fb = 100.0
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return fb, f"EMPTY PRICE INPUT — USING ANCHOR ${fb:.2f}"
+    try:
+        num = float(val)
+        if math.isfinite(num) and num > 0:
+            return round(num, 2), None
+    except Exception:
+        pass
+    return fb, f"INVALID PRICE INPUT ({val!r}) — REVERTED TO ANCHOR ${fb:.2f}"
+
+
 def make_tomorrow_trajectory_figure(
     merged_df: pd.DataFrame, today_price: float, hybrid_pred: float, baseline_pred: float
 ) -> go.Figure:
     recent = merged_df.tail(60).copy()
     dates = list(pd.to_datetime(recent.index))
-    closes = list(recent["Close"].astype(float))
-    scale_ratio = float(today_price) / max(closes[-1], 1e-6)
-    closes_adj = [c * scale_ratio for c in closes]
-    next_day = dates[-1] + pd.offsets.BDay(1)
+    closes = [float(c) for c in recent["Close"].astype(float)]
+    anchor_date = dates[-1]
+    last_actual_close = closes[-1]
+    next_day = anchor_date + pd.offsets.BDay(1)
     hyb_col = "#00e676" if hybrid_pred >= today_price else "#ff3333"
 
     fig = go.Figure()
     fig.add_trace(
-        go.Scatter(x=dates, y=closes_adj, name="60D AAPL CLOSE", line=dict(color="#ff9900", width=1.9))
+        go.Scatter(x=dates, y=closes, name="60D AAPL CLOSE (ACTUAL)", line=dict(color="#ff9900", width=1.9))
     )
+    if abs(float(today_price) - last_actual_close) > 0.01:
+        fig.add_trace(
+            go.Scatter(
+                x=[anchor_date],
+                y=[float(today_price)],
+                name=f"MANUAL ANCHOR (${today_price:.2f})",
+                mode="markers+text",
+                marker=dict(size=10, symbol="star", color="#ffd600", line=dict(color="#000000", width=1)),
+                text=[f" ANCHOR ${today_price:.2f}"],
+                textposition="top left",
+                textfont=dict(color="#ffd600", size=10, family="IBM Plex Mono, Consolas, monospace"),
+            )
+        )
     fig.add_trace(
         go.Scatter(
-            x=[dates[-1], next_day], y=[today_price, hybrid_pred],
+            x=[anchor_date, next_day], y=[today_price, hybrid_pred],
             name="T+1 HYBRID LSTM+FINBERT", mode="lines+markers+text",
             line=dict(color=hyb_col, width=2.6),
             marker=dict(size=9, symbol="square", color=hyb_col, line=dict(color="#000000", width=1)),
@@ -599,7 +646,7 @@ def make_tomorrow_trajectory_figure(
     )
     fig.add_trace(
         go.Scatter(
-            x=[dates[-1], next_day], y=[today_price, baseline_pred],
+            x=[anchor_date, next_day], y=[today_price, baseline_pred],
             name="T+1 BASELINE LSTM", mode="lines+markers+text",
             line=dict(color="#00bfff", width=1.8, dash="dot"),
             marker=dict(size=7, symbol="diamond", color="#00bfff"),
@@ -607,38 +654,19 @@ def make_tomorrow_trajectory_figure(
             textfont=dict(color="#00bfff", size=10, family="IBM Plex Mono, Consolas, monospace"),
         )
     )
-    _bb_plotly_layout(fig, "AAPL US EQUITY — 60-SESSION CONTEXT & T+1 TARGET PROJECTION", height=315, right_axis=True)
+    d0 = pd.Timestamp(dates[0]).strftime("%Y-%m-%d")
+    d1 = pd.Timestamp(anchor_date).strftime("%Y-%m-%d")
+    _bb_plotly_layout(fig, f"AAPL US EQUITY — ACTUAL 60D ({d0} → {d1}) & T+1 PROJECTION", height=315, right_axis=True)
     fig.update_yaxes(tickprefix="$")
     return fig
 
 
-def fetch_live_aapl_quote_and_news(ticker: str = "AAPL", max_items: int = 8) -> tuple[float, str]:
-    """Fetch BOTH today's live AAPL quote (USD) and latest Yahoo Finance headlines in 1 click."""
-    live_price = None
-    headlines_text = SAMPLE_BULLISH
-    try:
-        import yfinance as yf
-
-        tk = yf.Ticker(ticker)
-        hist = tk.history(period="5d")
-        if hist is not None and len(hist) > 0:
-            live_price = round(float(hist["Close"].iloc[-1]), 2)
-        news = tk.news or []
-        lines = []
-        for item in news[:max_items]:
-            content = item.get("content") if isinstance(item, dict) else None
-            title = (
-                (content.get("title") if isinstance(content, dict) else None)
-                or item.get("title")
-                or ""
-            ).strip()
-            if title:
-                lines.append(title)
-        if lines:
-            headlines_text = "\n".join(lines)
-    except Exception:
-        pass
-    return (live_price if live_price else 230.00), headlines_text
+def fetch_live_aapl_quote_and_news(ticker: str = "AAPL", max_items: int = 12, use_cache: bool = True) -> tuple[float, str]:
+    """Fetch live AAPL close (USD) and scraped public RSS/web headlines (no static placeholder pretending to be live)."""
+    ohlcv = fetch_recent_ohlcv(ticker=ticker, sessions_needed=140, use_cache=use_cache)
+    news = fetch_live_financial_news(ticker=ticker, max_items=max_items, timeout=8, use_cache=use_cache)
+    headlines_text = "\n".join(news["headlines"]) if news["is_live"] else ""
+    return float(ohlcv["latest_close"]), headlines_text
 
 
 def make_confusion_figure(metrics_payload: dict) -> go.Figure:
@@ -678,6 +706,917 @@ def make_confusion_figure(metrics_payload: dict) -> go.Figure:
     return fig
 
 
+def make_advanced_targets_section(adv_json_path: Path | str | None):
+    """Build Bloomberg-styled 3-panel Plotly chart, summary table, and banner for Options 1, 2 & 3."""
+    if not adv_json_path:
+        return None, None, ""
+    p = Path(adv_json_path)
+    if not p.exists():
+        return None, None, ""
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        opt1 = payload["option1_selective"]
+        opt2 = payload["option2_multi_horizon"]["horizons"]
+        opt3b = payload["option3_volatility_regime"]["task_3b_next_5d_vol_regime"]
+    except Exception:
+        return None, None, ""
+
+    b_hold = opt1["option1a_holdout"]["hybrid_dirhead_calibrated"]
+    b_wfa = opt1["option1b_walkforward_dataset_a"]["calibrated_buckets"]
+    b_wfb = opt1["option1b_walkforward_dataset_b"]["calibrated_buckets"]
+
+    h_labels = ["1D", "5D", "10D", "20D", "40D"]
+    always_up = [opt2[h]["models"]["Always-Up (Drift)"]["DirAcc_pct"] for h in h_labels]
+    lstm_h = [opt2[h]["models"]["LSTM-Trend (32->16)"]["DirAcc_pct"] for h in h_labels]
+    ens_bal = [opt2[h]["models"]["Hybrid Ensemble (LSTM+LR+HGB)"]["BalAcc_pct"] for h in h_labels]
+
+    t3_m = opt3b["models"]
+    m_keys = [
+        ("HAR-RV Persistence", "HAR-RV"),
+        ("LogisticRegression (L2)", "LR (L2)"),
+        ("HistGradientBoosting", "HistGB"),
+        ("LSTM-VolRegime (32->16)", "LSTM"),
+        ("Hybrid Ensemble (LSTM+LR+HGB)", "ENSEMBLE"),
+    ]
+
+    fig = make_subplots(
+        rows=1,
+        cols=3,
+        horizontal_spacing=0.07,
+        subplot_titles=(
+            "OPT 1: SELECTIVE T+1 CONVICTION",
+            "OPT 2: MULTI-HORIZON TREND (PURGED)",
+            "OPT 3B: NEXT-5D VOLATILITY REGIME",
+        ),
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=[r["realized_coverage_pct"] for r in b_hold],
+            y=[r["DirAcc_pct"] for r in b_hold],
+            name="1A Holdout Hybrid",
+            mode="lines+markers",
+            line=dict(color="#ff9900", width=2.0),
+        ),
+        row=1, col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[r["realized_coverage_pct"] for r in b_wfa],
+            y=[r["DirAcc_pct"] for r in b_wfa],
+            name="1B WF FinBERT (A)",
+            mode="lines+markers",
+            line=dict(color="#00bfff", width=1.7, dash="dash"),
+        ),
+        row=1, col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[r["realized_coverage_pct"] for r in b_wfb],
+            y=[r["DirAcc_pct"] for r in b_wfb],
+            name="1B WF Price (B)",
+            mode="lines+markers",
+            line=dict(color="#00e676", width=1.8),
+        ),
+        row=1, col=1,
+    )
+    fig.add_hline(y=50.0, line_dash="dot", line_color="#666666", line_width=1.0, row=1, col=1)
+    fig.update_xaxes(autorange="reversed", title_text="Coverage (%)", row=1, col=1)
+    fig.update_yaxes(range=[40, 74], ticksuffix="%", row=1, col=1)
+
+    fig.add_trace(
+        go.Bar(x=h_labels, y=always_up, name="Always-Up Drift", marker_color="#ff9900"),
+        row=1, col=2,
+    )
+    fig.add_trace(
+        go.Bar(x=h_labels, y=lstm_h, name="LSTM-Trend", marker_color="#00bfff"),
+        row=1, col=2,
+    )
+    fig.add_trace(
+        go.Scatter(x=h_labels, y=ens_bal, name="Ensemble BalAcc", mode="lines+markers", line=dict(color="#00e676", width=2.0)),
+        row=1, col=2,
+    )
+    fig.update_yaxes(range=[42, 72], ticksuffix="%", row=1, col=2)
+
+    lbls3 = [lbl for _, lbl in m_keys]
+    fig.add_trace(
+        go.Bar(x=lbls3, y=[t3_m[k]["Acc_pct"] for k, _ in m_keys], name="Vol Acc (%)", marker_color="#00bfff"),
+        row=1, col=3,
+    )
+    fig.add_trace(
+        go.Bar(x=lbls3, y=[t3_m[k]["BalAcc_pct"] for k, _ in m_keys], name="Vol BalAcc (%)", marker_color="#00e676"),
+        row=1, col=3,
+    )
+    fig.add_trace(
+        go.Bar(x=lbls3, y=[(t3_m[k]["ROC_AUC"] or 0.5) * 100.0 for k, _ in m_keys], name="Vol AUC x100", marker_color="#ff9900"),
+        row=1, col=3,
+    )
+    fig.add_hline(y=65.0, line_dash="dash", line_color="#ff3333", line_width=1.0, row=1, col=3)
+    fig.update_yaxes(range=[48, 76], ticksuffix="%", row=1, col=3)
+
+    _bb_plotly_layout(fig, "ADV <GO>  HONEST ACCURACY EXTENSIONS — OPTIONS 1, 2 & 3 (LEAK-FREE)", height=360, right_axis=False)
+    fig.update_annotations(font=dict(color="#ffd600", size=10.5, family="IBM Plex Mono, Consolas, monospace"))
+
+    best_1a = max(b_hold, key=lambda r: r["DirAcc_pct"])
+    best_1b_a = max(b_wfa, key=lambda r: r["DirAcc_pct"])
+    best_1b_b = max(b_wfb, key=lambda r: r["DirAcc_pct"])
+    ens_3b = t3_m["Hybrid Ensemble (LSTM+LR+HGB)"]
+    lstm_3b = t3_m["LSTM-VolRegime (32->16)"]
+    lr_3b = t3_m["LogisticRegression (L2)"]
+    har_3b = t3_m["HAR-RV Persistence"]
+    har_r2 = opt3b["continuous_log_vol"]["har_rv_R2_OOS"]
+
+    summary_rows = [
+        {
+            "Option / Task": "Opt 1A: Holdout Hybrid Selective (Peak)",
+            "Dataset / Horizon": f"Holdout T+1 ({best_1a['realized_coverage_pct']:.1f}% cov, N={best_1a['N_traded']})",
+            "Accuracy (%)": best_1a["DirAcc_pct"],
+            "Balanced Acc (%)": best_1a["BalAcc_pct"],
+            "ROC-AUC": best_1a["ROC_AUC"],
+            "Key Insight": f"p vs 50% = {best_1a['Binom_p_vs_50']:.4f}",
+        },
+        {
+            "Option / Task": "Opt 1B: WF FinBERT Selective (Peak)",
+            "Dataset / Horizon": f"Dataset A T+1 ({best_1b_a['realized_coverage_pct']:.1f}% cov, N={best_1b_a['N_traded']})",
+            "Accuracy (%)": best_1b_a["DirAcc_pct"],
+            "Balanced Acc (%)": best_1b_a["BalAcc_pct"],
+            "ROC-AUC": best_1b_a["ROC_AUC"],
+            "Key Insight": f"p vs 50% = {best_1b_a['Binom_p_vs_50']:.4f}",
+        },
+        {
+            "Option / Task": "Opt 1B: WF Price-Only Selective (Peak)",
+            "Dataset / Horizon": f"Dataset B T+1 ({best_1b_b['realized_coverage_pct']:.1f}% cov, N={best_1b_b['N_traded']})",
+            "Accuracy (%)": best_1b_b["DirAcc_pct"],
+            "Balanced Acc (%)": best_1b_b["BalAcc_pct"],
+            "ROC-AUC": best_1b_b["ROC_AUC"],
+            "Key Insight": "No FinBERT -> decays near 52.5%",
+        },
+        {
+            "Option / Task": "Opt 2: Multi-Horizon Drift (20D / 40D)",
+            "Dataset / Horizon": "Dataset B (7 purged folds, N=1,820)",
+            "Accuracy (%)": opt2["40D"]["models"]["Always-Up (Drift)"]["DirAcc_pct"],
+            "Balanced Acc (%)": opt2["40D"]["models"]["Hybrid Ensemble (LSTM+LR+HGB)"]["BalAcc_pct"],
+            "ROC-AUC": opt2["40D"]["models"]["Hybrid Ensemble (LSTM+LR+HGB)"]["ROC_AUC"],
+            "Key Insight": f"20D drift {opt2['20D']['models']['Always-Up (Drift)']['DirAcc_pct']:.2f}%, SNR 0.323 at 40D",
+        },
+        {
+            "Option / Task": "Opt 3B: HAR-RV Persistence (5D Vol)",
+            "Dataset / Horizon": "Dataset B 5D Vol (N=1,820)",
+            "Accuracy (%)": har_3b["Acc_pct"],
+            "Balanced Acc (%)": har_3b["BalAcc_pct"],
+            "ROC-AUC": har_3b["ROC_AUC"],
+            "Key Insight": f"Continuous log-vol R² = {har_r2:.4f}",
+        },
+        {
+            "Option / Task": "Opt 3B: LSTM-VolRegime (5D Vol)",
+            "Dataset / Horizon": "Dataset B 5D Vol (N=1,820)",
+            "Accuracy (%)": lstm_3b["Acc_pct"],
+            "Balanced Acc (%)": lstm_3b["BalAcc_pct"],
+            "ROC-AUC": lstm_3b["ROC_AUC"],
+            "Key Insight": f"Non-overlap Acc = {lstm_3b['NonOverlap_Acc_pct']:.2f}%",
+        },
+        {
+            "Option / Task": "Opt 3B: Hybrid Ensemble (5D Vol)",
+            "Dataset / Horizon": "Dataset B 5D Vol (N=1,820)",
+            "Accuracy (%)": ens_3b["Acc_pct"],
+            "Balanced Acc (%)": ens_3b["BalAcc_pct"],
+            "ROC-AUC": ens_3b["ROC_AUC"],
+            "Key Insight": f"LR AUC = {lr_3b['ROC_AUC']:.4f} | Maj = 37.86%",
+        },
+    ]
+    df_sum = pd.DataFrame(summary_rows)
+    banner = (
+        '<div style="background:#05140b;border:1px solid #00e676;padding:8px 12px;margin-bottom:8px;'
+        'font-family:\'IBM Plex Mono\',monospace;font-size:11px;color:#e5e5e5;">'
+        '<b style="color:#00e676;">[HONEST 60-70% ALTERNATIVES — ZERO LEAKAGE]</b> '
+        f'Opt 1A Selective Hybrid reaches <b style="color:#ff9900;">{best_1a["DirAcc_pct"]:.2f}%</b> '
+        f'({best_1a["realized_coverage_pct"]:.1f}% cov, p={best_1a["Binom_p_vs_50"]:.4f}); '
+        f'Opt 1B WF+FinBERT reaches <b style="color:#00bfff;">{best_1b_a["DirAcc_pct"]:.2f}%</b>; '
+        f'Opt 2 40D Always-Up Drift rises to <b style="color:#ff9900;">{opt2["40D"]["models"]["Always-Up (Drift)"]["DirAcc_pct"]:.2f}%</b> (SNR 0.323); '
+        f'Opt 3B 5D Volatility Regime Ensemble reaches <b style="color:#00e676;">{ens_3b["BalAcc_pct"]:.2f}% BalAcc / '
+        f'{ens_3b["ROC_AUC"]:.4f} AUC</b> (LR AUC {lr_3b["ROC_AUC"]:.4f}, HAR-RV R&sup2;={har_r2:.4f}).'
+        '</div>'
+    )
+    return fig, df_sum, banner
+
+
+def _normalize_h4_to_h4_models(opt_b: dict) -> tuple[dict[str, dict], dict[str, dict], dict[str, float]]:
+    """Extract H4->H4 model dict, optional non-overlapping dict, and optional learned weights safely."""
+    raw = opt_b.get("h4_to_h4_models")
+    if not isinstance(raw, dict) or not raw:
+        return {}, {}, {}
+    if "models" in raw and isinstance(raw["models"], dict):
+        models_map = raw["models"]
+        non_ov = raw.get("non_overlapping_models") or raw.get("non_overlapping") or {}
+        if not isinstance(non_ov, dict):
+            non_ov = {}
+        weights = raw.get("learned_rule_weights_avg") or {}
+        if not isinstance(weights, dict):
+            weights = {}
+        return models_map, non_ov, weights
+    # Flat mapping of model_name -> metrics dict (ignore non-dict metadata keys)
+    models_map = {k: v for k, v in raw.items() if isinstance(v, dict) and "DirAcc_pct" in v}
+    non_ov = opt_b.get("h4_to_h4_non_overlapping") or {}
+    if not isinstance(non_ov, dict):
+        non_ov = {}
+    h4_meta = opt_b.get("h4_to_h4_meta") if isinstance(opt_b.get("h4_to_h4_meta"), dict) else {}
+    weights = h4_meta.get("learned_rule_weights_avg") or opt_b.get("h4_to_h4_learned_rule_weights_avg") or {}
+    if not isinstance(weights, dict):
+        weights = {}
+    return models_map, non_ov, weights
+
+
+def _find_metric_entry(models_dict: dict[str, dict], exact_keys: tuple[str, ...], substr_any: tuple[str, ...] = ()) -> tuple[str | None, dict | None]:
+    """Lookup a model metrics entry by exact key first, then case-insensitive substring fallback."""
+    if not isinstance(models_dict, dict):
+        return None, None
+    for k in exact_keys:
+        if k in models_dict and isinstance(models_dict[k], dict):
+            return k, models_dict[k]
+    if substr_any:
+        for k, v in models_dict.items():
+            if not isinstance(v, dict) or "DirAcc_pct" not in v:
+                continue
+            low = k.lower()
+            if all(tok in low for tok in substr_any):
+                return k, v
+    return None, None
+
+
+def make_candlestick_mtf_section(
+    metrics_json_path: Path | str | None,
+    intraday_csv_path: Path | str | None = None,
+):
+    """
+    Build Bloomberg-styled 2-panel Plotly ablation figure, summary leaderboard DataFrame,
+    learned AlgorithmicGuidanceLayer weights DataFrame, and summary banner HTML for Tab 9.
+
+    Returns (None, None, None, "") gracefully if `metrics_json_path` is missing or unreadable.
+    """
+    if not metrics_json_path:
+        return None, None, None, ""
+    p = Path(metrics_json_path)
+    if not p.exists():
+        return None, None, None, ""
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return None, None, None, ""
+    except Exception:
+        return None, None, None, ""
+
+    keras_m = payload.get("keras_holdout_model") or {}
+    opt_a = payload.get("option_a_daily") or {}
+    opt_a_a = opt_a.get("dataset_a_walkforward") or {}
+    opt_a_b = opt_a.get("dataset_b_walkforward") or {}
+    opt_b = payload.get("option_b_intraday_mtf") or {}
+
+    ma = opt_a_b.get("models") or {}
+    mb_1h = opt_b.get("same_day_models") or {}
+    mb_h4, mb_h4_nonov, w_h4 = _normalize_h4_to_h4_models(opt_b)
+    ov_sum = opt_b.get("overnight_gap_summary") or {}
+
+    # ------------------------------------------------------------------
+    # 1) Dark Bloomberg 2-panel Plotly Ablation Figure
+    # ------------------------------------------------------------------
+    n_oos_a = opt_a_b.get("N_OOS", 0)
+    n_oos_1h = opt_b.get("N_same_day_OOS", 0)
+    has_h4 = len(mb_h4) > 0
+    right_title = (
+        f"OPTION B: INTRADAY 4H->1H (N={n_oos_1h:,}) & 4H->H4 FOLLOW-THROUGH"
+        if has_h4
+        else f"OPTION B: INTRADAY 4H->1H MTF SAME-DAY (N={n_oos_1h:,})"
+    )
+    fig = make_subplots(
+        rows=1,
+        cols=2,
+        horizontal_spacing=0.09,
+        subplot_titles=(
+            f"OPTION A: DAILY T+1 ABLATION & CONFLUENCE (N={n_oos_a:,})",
+            right_title,
+        ),
+    )
+
+    # Panel 1: Option A Daily T+1 (Dataset B WF + SR/Trendline + Keras Holdout)
+    a_specs = [
+        ("ALWAYS-UP", ("Always-Up (Base)",), ("always-up",), "#ff9900"),
+        ("ENGULF ONLY", ("All Engulfing Rules Only",), ("all engulfing",), "#7c8b99"),
+        ("SR/TRENDLINE", ("SR/SBR/RBS/Trendline Rules Only", "SR / SBR / RBS / Trendline Rules Only"), ("sr", "trendline"), "#ffd600"),
+        ("ALL RULES", ("All Candlestick Rules Only", "All Candlestick + SR Rules Only"), ("all", "rules only"), "#64748b"),
+        ("BASE LSTM", ("Baseline LSTM (No Rules)",), ("baseline lstm",), "#00bfff"),
+        ("RG-LSTM ALL", ("Rule-Guided LSTM (All Bars)",), ("rule-guided", "all"), "#00e676"),
+        ("RG-LSTM PAT", ("Rule-Guided LSTM (Pattern Bars)",), ("rule-guided", "pattern"), "#10b981"),
+        ("CONFLUENCE", ("Confluence-Only (LSTM + Pattern Agree)",), ("confluence",), "#c084fc"),
+    ]
+    a_x, a_y, a_col, a_txt = [], [], [], []
+    for short_lbl, exact_k, sub_k, clr in a_specs:
+        _, entry = _find_metric_entry(ma, exact_k, sub_k)
+        if entry and entry.get("DirAcc_pct") is not None:
+            val = float(entry["DirAcc_pct"])
+            a_x.append(short_lbl)
+            a_y.append(val)
+            a_col.append(clr)
+            a_txt.append(f"{val:.1f}%")
+
+    k_all = keras_m.get("rule_guided_dir_out_all") or {}
+    if isinstance(k_all, dict) and k_all.get("DirAcc_pct") is not None:
+        val_k = float(k_all["DirAcc_pct"])
+        a_x.append("KERAS HOLD")
+        a_y.append(val_k)
+        a_col.append("#f97316")
+        a_txt.append(f"{val_k:.1f}%")
+
+    if a_x:
+        fig.add_trace(
+            go.Bar(
+                x=a_x,
+                y=a_y,
+                name="DAILY T+1 DIR ACC (%)",
+                marker_color=a_col,
+                text=a_txt,
+                textposition="outside",
+                textfont=dict(size=9.5, color="#f2f2f2", family="IBM Plex Mono, Consolas, monospace"),
+                showlegend=False,
+            ),
+            row=1,
+            col=1,
+        )
+    fig.add_hline(y=50.0, line_dash="dash", line_color="#ff3333", line_width=1.0, row=1, col=1)
+    fig.update_yaxes(range=[36, 72], ticksuffix="%", row=1, col=1)
+
+    # Panel 2: Option B Intraday 4H->1H and 4H->H4
+    b_buckets = [
+        (
+            "ALWAYS-UP",
+            ("Always-Up (Same-Day 1H Base)",),
+            ("always-up",),
+            ("Always-Up (H4 Base)",),
+            ("always-up",),
+        ),
+        (
+            "H4 BULL ENG",
+            ("H4 Bullish Engulfing -> Next 1H Bull",),
+            ("bullish engulfing",),
+            ("H4 Bullish Engulfing -> Next H4 Bull",),
+            ("bullish engulfing",),
+        ),
+        (
+            "H4 BEAR ENG",
+            ("H4 Bearish Engulfing -> Next 1H Bear",),
+            ("bearish engulfing",),
+            ("H4 Bearish Engulfing -> Next H4 Bear",),
+            ("bearish engulfing",),
+        ),
+        (
+            "H4 ENG ALL",
+            ("H4 Engulfing Rule Only (Combined)",),
+            ("engulfing", "combined"),
+            ("H4 Engulfing Only (Combined)",),
+            ("engulfing", "combined"),
+        ),
+        (
+            "SR/TREND",
+            ("SR/SBR/RBS/Trendline Rules Only", "H4/1H SR/SBR/RBS/Trendline Rules Only", "SR/SBR/RBS/Trendline Only"),
+            ("sr", "trendline"),
+            ("H4 SR/SBR/RBS/Trendline Only",),
+            ("sr", "trendline"),
+        ),
+        (
+            "BASE LSTM",
+            ("Baseline 1H LSTM (No Rules)",),
+            ("baseline", "lstm"),
+            ("Baseline H4 LSTM (No Rules)",),
+            ("baseline", "lstm"),
+        ),
+        (
+            "RG-LSTM ALL",
+            ("Rule-Guided 4H->1H LSTM (All Same-Day)",),
+            ("rule-guided", "all"),
+            ("Rule-Guided H4->H4 LSTM (All Bars)",),
+            ("rule-guided", "all"),
+        ),
+        (
+            "RG-LSTM ENG",
+            ("Rule-Guided 4H->1H LSTM (H4 Engulfing)",),
+            ("rule-guided", "engulfing"),
+            ("Rule-Guided H4->H4 LSTM (H4 Engulfing Bars)",),
+            ("rule-guided", "engulfing"),
+        ),
+        (
+            "CONFLUENCE",
+            ("MTF Confluence-Only (Rule + LSTM Agree)",),
+            ("confluence",),
+            ("H4 Confluence-Only (Rule + LSTM Agree)",),
+            ("confluence",),
+        ),
+    ]
+    b_labels, b_1h_vals, b_h4_vals = [], [], []
+    for lbl, ex_1h, sub_1h, ex_h4, sub_h4 in b_buckets:
+        _, e1 = _find_metric_entry(mb_1h, ex_1h, sub_1h)
+        _, e4 = _find_metric_entry(mb_h4, ex_h4, sub_h4) if has_h4 else (None, None)
+        v1 = float(e1["DirAcc_pct"]) if (e1 and e1.get("DirAcc_pct") is not None) else None
+        v4 = float(e4["DirAcc_pct"]) if (e4 and e4.get("DirAcc_pct") is not None) else None
+        if v1 is not None or v4 is not None:
+            b_labels.append(lbl)
+            b_1h_vals.append(v1)
+            b_h4_vals.append(v4)
+
+    if b_labels:
+        fig.add_trace(
+            go.Bar(
+                x=b_labels,
+                y=b_1h_vals,
+                name="4H -> 1H SAME-DAY",
+                marker_color="#00bfff",
+                text=[f"{v:.1f}%" if v is not None else "" for v in b_1h_vals],
+                textposition="outside",
+                textfont=dict(size=8.8, color="#00bfff", family="IBM Plex Mono, Consolas, monospace"),
+            ),
+            row=1,
+            col=2,
+        )
+        if has_h4 and any(v is not None for v in b_h4_vals):
+            fig.add_trace(
+                go.Bar(
+                    x=b_labels,
+                    y=b_h4_vals,
+                    name="4H -> NEXT H4",
+                    marker_color="#ff9900",
+                    text=[f"{v:.1f}%" if v is not None else "" for v in b_h4_vals],
+                    textposition="outside",
+                    textfont=dict(size=8.8, color="#ff9900", family="IBM Plex Mono, Consolas, monospace"),
+                ),
+                row=1,
+                col=2,
+            )
+    fig.add_hline(y=50.0, line_dash="dash", line_color="#ff3333", line_width=1.0, row=1, col=2)
+    fig.update_yaxes(range=[36, 72], ticksuffix="%", row=1, col=2)
+    fig.update_layout(barmode="group")
+
+    _bb_plotly_layout(
+        fig,
+        "PAT <GO>  NEURO-SYMBOLIC CANDLESTICK & 4H->1H / 4H->H4 MTF ABLATION",
+        height=410,
+        right_axis=False,
+    )
+    fig.update_xaxes(tickangle=-25, tickfont=dict(size=9.2, color="#d4d4d4"))
+    fig.update_annotations(font=dict(color="#ffd600", size=10.5, family="IBM Plex Mono, Consolas, monospace"))
+
+    # ------------------------------------------------------------------
+    # 2) Clean Summary Leaderboard DataFrame
+    # ------------------------------------------------------------------
+    lb_rows: list[dict] = []
+
+    def _add_row(track: str, name: str, entry: dict | None) -> None:
+        if not isinstance(entry, dict) or entry.get("N") is None:
+            return
+        lb_rows.append(
+            {
+                "Track": track,
+                "Model / Rule": name,
+                "N": int(entry.get("N", 0)),
+                "Cov (%)": entry.get("Coverage_pct"),
+                "DirAcc (%)": entry.get("DirAcc_pct"),
+                "BalAcc (%)": entry.get("BalAcc_pct"),
+                "ROC-AUC": entry.get("ROC_AUC"),
+                "p vs 50%": entry.get("Binom_p_vs_50"),
+            }
+        )
+
+    # Option A1: Keras Holdout
+    for key, lbl in (
+        ("rule_guided_dir_out_all", "Keras Rule-Guided LSTM (All Holdout)"),
+        ("rule_guided_pattern_bars", "Keras Rule-Guided LSTM (Pattern Bars)"),
+        ("rule_guided_engulfing_bars", "Keras Rule-Guided LSTM (Engulfing Bars)"),
+        ("rule_guided_sr_bars", "Keras Rule-Guided LSTM (SR/Trendline Bars)"),
+        ("sr_rules_only_bars", "Keras Holdout SR/SBR/RBS/Trendline Only"),
+        ("confluence_lstm_and_pattern", "Keras Confluence (LSTM + Pattern Agree)"),
+    ):
+        _add_row("Opt A1: Keras Holdout (T+1)", lbl, keras_m.get(key))
+
+    # Option A3: Dataset B Daily Walk-Forward
+    for m_name, m_entry in ma.items():
+        _add_row("Opt A3: Daily WF (Dataset B)", m_name, m_entry)
+
+    # Option A2: Dataset A Daily Walk-Forward (key rows)
+    ma_a = opt_a_a.get("models") or {}
+    for m_name in (
+        "Baseline LSTM (No Rules)",
+        "Rule-Guided LSTM (All Bars)",
+        "Confluence-Only (LSTM + Pattern Agree)",
+    ):
+        _add_row("Opt A2: Daily WF (Dataset A)", m_name, ma_a.get(m_name))
+
+    # Option B: 4H -> 1H Same-Day
+    for m_name, m_entry in mb_1h.items():
+        _add_row("Opt B: 4H->1H Same-Day", m_name, m_entry)
+
+    # Option B: 4H -> H4 Follow-Through
+    for m_name, m_entry in mb_h4.items():
+        _add_row("Opt B: 4H->H4 Follow-Through", m_name, m_entry)
+
+    # Option B: 4H -> H4 Non-Overlapping (if present)
+    for m_name, m_entry in mb_h4_nonov.items():
+        if isinstance(m_entry, dict) and "DirAcc_pct" in m_entry:
+            _add_row("Opt B: 4H->H4 Non-Overlap", m_name, m_entry)
+
+    # Option B: Overnight Gap
+    for m_name in ("Always-Up", "H4 Engulfing Only", "Rule-Guided 4H->1H LSTM"):
+        _add_row("Opt B: Overnight Gap (15:30->09:30)", m_name, ov_sum.get(m_name))
+
+    leaderboard_df = pd.DataFrame(
+        lb_rows,
+        columns=["Track", "Model / Rule", "N", "Cov (%)", "DirAcc (%)", "BalAcc (%)", "ROC-AUC", "p vs 50%"],
+    )
+
+    # ------------------------------------------------------------------
+    # 3) Learned AlgorithmicGuidanceLayer Pattern Weights DataFrame
+    # ------------------------------------------------------------------
+    w_rows: list[dict] = []
+
+    def _add_weights(branch_lbl: str, w_dict: dict | None) -> None:
+        if not isinstance(w_dict, dict):
+            return
+        for feat, val in w_dict.items():
+            try:
+                fv = float(val)
+            except Exception:
+                continue
+            bias = "BULLISH (+)" if fv > 0.01 else ("FADE / BEAR (-)" if fv < -0.01 else "NEUTRAL (~0)")
+            w_rows.append(
+                {
+                    "Branch": branch_lbl,
+                    "Pattern / Structural Feature": str(feat),
+                    "Learned Weight": round(fv, 4),
+                    "Direction Bias": bias,
+                }
+            )
+
+    _add_weights("Option A1 (Keras Holdout)", keras_m.get("learned_rule_weights"))
+    _add_weights("Option A3 (Daily WF Avg)", opt_a_b.get("learned_rule_weights_avg"))
+    _add_weights("Option B (4H->1H MTF WF Avg)", opt_b.get("learned_rule_weights_avg"))
+    if w_h4:
+        _add_weights("Option B (4H->H4 WF Avg)", w_h4)
+
+    weights_df = pd.DataFrame(
+        w_rows,
+        columns=["Branch", "Pattern / Structural Feature", "Learned Weight", "Direction Bias"],
+    )
+
+    # ------------------------------------------------------------------
+    # 4) Concise Dark Bloomberg Banner HTML
+    # ------------------------------------------------------------------
+    def _fmt_pct(d: dict | None) -> str:
+        if isinstance(d, dict) and d.get("DirAcc_pct") is not None:
+            return f"{float(d['DirAcc_pct']):.2f}%"
+        return "N/A"
+
+    k_params = int(keras_m.get("trainable_params") or 0)
+    k_zero_g = keras_m.get("max_gate_on_non_pattern")
+    zero_g_str = f"{float(k_zero_g):.1e}" if k_zero_g is not None else "0.0"
+    k_all_str = _fmt_pct(keras_m.get("rule_guided_dir_out_all"))
+    k_confl_str = _fmt_pct(keras_m.get("confluence_lstm_and_pattern"))
+
+    _, a_base = _find_metric_entry(ma, ("Baseline LSTM (No Rules)",), ("baseline",))
+    _, a_rg = _find_metric_entry(ma, ("Rule-Guided LSTM (All Bars)",), ("rule-guided", "all"))
+    _, a_confl = _find_metric_entry(ma, ("Confluence-Only (LSTM + Pattern Agree)",), ("confluence",))
+
+    _, b1_rg = _find_metric_entry(mb_1h, ("Rule-Guided 4H->1H LSTM (All Same-Day)",), ("rule-guided", "all"))
+    _, b1_eng = _find_metric_entry(mb_1h, ("Rule-Guided 4H->1H LSTM (H4 Engulfing)",), ("rule-guided", "engulfing"))
+    _, b1_confl = _find_metric_entry(mb_1h, ("MTF Confluence-Only (Rule + LSTM Agree)",), ("confluence",))
+
+    h4_snippet = ""
+    if has_h4:
+        _, b4_eng = _find_metric_entry(mb_h4, ("H4 Engulfing Only (Combined)",), ("engulfing", "combined"))
+        _, b4_rg = _find_metric_entry(mb_h4, ("Rule-Guided H4->H4 LSTM (All Bars)",), ("rule-guided", "all"))
+        _, b4_no_sr = _find_metric_entry(
+            mb_h4_nonov,
+            ("Rule-Guided H4->H4 LSTM (SR/Trendline Bars)",),
+            ("rule-guided", "sr"),
+        )
+        _, b4_no_eng = _find_metric_entry(
+            mb_h4_nonov,
+            ("Rule-Guided H4->H4 LSTM (H4 Engulfing Bars)",),
+            ("rule-guided", "engulfing"),
+        )
+        nonov_part = (
+            f', Non-Ov SR/TL {_fmt_pct(b4_no_sr)} &amp; H4-Eng {_fmt_pct(b4_no_eng)}'
+            if (b4_no_sr or b4_no_eng)
+            else ""
+        )
+        h4_snippet = (
+            f' &nbsp;|&nbsp; <b style="color:#ffd600;">OPT B 4H&rarr;H4:</b> '
+            f'H4-Eng {_fmt_pct(b4_eng)}, RG-LSTM {_fmt_pct(b4_rg)}{nonov_part}'
+        )
+
+    csv_note = ""
+    if intraday_csv_path is not None and Path(intraday_csv_path).exists():
+        csv_note = f' &nbsp;|&nbsp; <span style="color:#8a8a8a;">1H CACHE READY</span>'
+
+    banner_html = (
+        '<div style="background:#05140b;border:1px solid #ff9900;padding:8px 12px;margin-bottom:8px;'
+        'font-family:\'IBM Plex Mono\',monospace;font-size:11px;color:#e5e5e5;line-height:1.5;">'
+        '<b style="color:#ff9900;">[NEURO-SYMBOLIC ALGORITHMICGUIDANCELAYER &mdash; ZERO-FALLBACK VERIFIED]</b> '
+        f'Custom Keras Layer ({k_params:,} params, max_gate|no-pattern={zero_g_str}) &bull; '
+        f'<b style="color:#00e676;">OPT A1 KERAS:</b> {k_all_str} (Confl {k_confl_str}) &nbsp;|&nbsp; '
+        f'<b style="color:#00bfff;">OPT A3 DAILY WF (N={n_oos_a:,}):</b> '
+        f'Base {_fmt_pct(a_base)} vs RG {_fmt_pct(a_rg)} (Confl {_fmt_pct(a_confl)}) &nbsp;|&nbsp; '
+        f'<b style="color:#00e676;">OPT B 4H&rarr;1H (N={n_oos_1h:,}):</b> '
+        f'RG {_fmt_pct(b1_rg)}, H4-Eng {_fmt_pct(b1_eng)}, Confl {_fmt_pct(b1_confl)}'
+        f'{h4_snippet}{csv_note}.'
+        '</div>'
+    )
+    return fig, leaderboard_df, weights_df, banner_html
+
+
+def _extract_causal_sr_levels(df_ohlcv: pd.DataFrame, pivot_k: int = 3) -> dict[str, float | None]:
+    """
+    Strictly causal pivot high/low Support, Resistance, SBR (Support-Becomes-Resistance),
+    and RBS (Resistance-Becomes-Support) extractor using only bars <= t.
+    """
+    if df_ohlcv is None or len(df_ohlcv) < 2 * pivot_k + 3:
+        return {"support": None, "resistance": None, "rbs": None, "sbr": None}
+
+    h = df_ohlcv["High"].astype(float).to_numpy()
+    l = df_ohlcv["Low"].astype(float).to_numpy()
+    c = df_ohlcv["Close"].astype(float).to_numpy()
+    last_close = float(c[-1])
+    n = len(c)
+
+    # Confirm pivots strictly up to index n - 1 - pivot_k (zero lookahead beyond last bar)
+    pivot_highs: list[float] = []
+    pivot_lows: list[float] = []
+    start_p = max(pivot_k, n - 180)
+    for p in range(start_p, n - pivot_k):
+        win_h = h[p - pivot_k : p + pivot_k + 1]
+        win_l = l[p - pivot_k : p + pivot_k + 1]
+        if h[p] >= np.max(win_h):
+            pivot_highs.append(float(h[p]))
+        if l[p] <= np.min(win_l):
+            pivot_lows.append(float(l[p]))
+
+    sup_cands = [lv for lv in pivot_lows if lv <= last_close * 1.003]
+    res_cands = [lv for lv in pivot_highs if lv >= last_close * 0.997]
+    # RBS: prior confirmed pivot resistance now below price (acting as flipped support)
+    rbs_cands = [lv for lv in pivot_highs if lv < last_close * 0.997]
+    # SBR: prior confirmed pivot support now above price (acting as flipped resistance)
+    sbr_cands = [lv for lv in pivot_lows if lv > last_close * 1.003]
+
+    support = min(sup_cands, key=lambda x: abs(last_close - x)) if sup_cands else (pivot_lows[-1] if pivot_lows else None)
+    resistance = min(res_cands, key=lambda x: abs(last_close - x)) if res_cands else (pivot_highs[-1] if pivot_highs else None)
+    rbs = min(rbs_cands, key=lambda x: abs(last_close - x)) if rbs_cands else None
+    sbr = min(sbr_cands, key=lambda x: abs(last_close - x)) if sbr_cands else None
+    return {"support": support, "resistance": resistance, "rbs": rbs, "sbr": sbr}
+
+
+def make_intraday_candlestick_figure(
+    intraday_csv_path: Path | str | None = None,
+    force_refresh: bool = False,
+) -> tuple[go.Figure, str]:
+    """
+    Load AAPL regular-session 1H candlesticks (from `raw_data/prices/AAPL_1h_730d.csv`
+    or live via yfinance when `force_refresh=True`), plot the last 90 bars in Bloomberg
+    dark theme with H4 Bullish/Bearish Engulfing markers, horizontal Support/Resistance/
+    SBR/RBS levels, and return `(candle_fig, status_html)`.
+    """
+    cpath = Path(intraday_csv_path) if intraday_csv_path is not None else DEFAULT_1H_CACHE_PATH
+
+    def _empty_placeholder(msg: str) -> tuple[go.Figure, str]:
+        fig_e = go.Figure()
+        fig_e.add_annotation(
+            text=msg,
+            x=0.5,
+            y=0.5,
+            xref="paper",
+            yref="paper",
+            showarrow=False,
+            font=dict(family="IBM Plex Mono, Consolas, monospace", size=12, color="#ff9900"),
+        )
+        _bb_plotly_layout(fig_e, "PAT <GO>  AAPL 1H CANDLESTICKS + H4 ENGULFING & SR/SBR/RBS", height=440, right_axis=True)
+        fig_e.update_xaxes(visible=False)
+        fig_e.update_yaxes(visible=False)
+        html_e = (
+            '<div style="background:#1a0a00;border:1px solid #ff9900;padding:8px 12px;'
+            'font-family:\'IBM Plex Mono\',monospace;font-size:11px;color:#ffd600;">'
+            f'<b>[INTRADAY 1H / H4 STATUS]</b> {msg}</div>'
+        )
+        return fig_e, html_e
+
+    if intraday_csv_path is not None and not force_refresh and not cpath.exists():
+        return _empty_placeholder(f"INTRADAY 1H CSV NOT FOUND ({cpath.name}) — CLICK REFRESH LIVE 1H / H4 AAPL CANDLES")
+
+    res = fetch_intraday_1h_ohlcv(
+        ticker="AAPL",
+        period="730d",
+        cache_path=cpath,
+        force_refresh=force_refresh,
+    )
+    df_1h = res.get("df")
+    if df_1h is None or len(df_1h) < 30:
+        err = res.get("error") or "Insufficient 1H bars"
+        return _empty_placeholder(f"INTRADAY 1H FEED UNAVAILABLE ({err})")
+
+    try:
+        mtf_df, _, _ = compute_intraday_mtf_features(df_1h)
+    except Exception as exc:
+        return _empty_placeholder(f"MTF FEATURE ERROR: {exc}")
+
+    if len(mtf_df) < 10:
+        return _empty_placeholder("INSUFFICIENT PROCESSED 1H / H4 BARS")
+
+    win = mtf_df.tail(90).copy()
+    x_idx = pd.DatetimeIndex(win.index)
+    x_lbl = [ts.strftime("%m-%d %H:%M") for ts in x_idx]
+    ema20 = win["Close"].astype(float).ewm(span=20, adjust=False, min_periods=1).mean()
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Candlestick(
+            x=x_lbl,
+            open=win["Open"],
+            high=win["High"],
+            low=win["Low"],
+            close=win["Close"],
+            name="AAPL 1H OHLC",
+            increasing=dict(line=dict(color="#00e676", width=1.0), fillcolor="#00e676"),
+            decreasing=dict(line=dict(color="#ff3333", width=1.0), fillcolor="#ff3333"),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x_lbl,
+            y=ema20,
+            name="1H EMA(20)",
+            mode="lines",
+            line=dict(color="#ff9900", width=1.3),
+        )
+    )
+
+    # H4 Bullish & Bearish Engulfing Markers
+    h4_sig = win["h4_engulfing_sig"].to_numpy(dtype=float) if "h4_engulfing_sig" in win.columns else np.zeros(len(win))
+    bull_pos = np.where(h4_sig > 0.0)[0]
+    bear_pos = np.where(h4_sig < 0.0)[0]
+
+    if len(bull_pos) > 0:
+        fig.add_trace(
+            go.Scatter(
+                x=[x_lbl[i] for i in bull_pos],
+                y=[float(win["Low"].iloc[i]) * 0.9982 for i in bull_pos],
+                mode="markers",
+                name=f"H4 BULL ENGULF ({len(bull_pos)})",
+                marker=dict(symbol="triangle-up", size=11, color="#00e676", line=dict(color="#000000", width=1)),
+                hovertemplate="<b>H4 BULLISH ENGULFING</b><br>%{x}<br>Low: $%{y:.2f}<extra></extra>",
+            )
+        )
+    if len(bear_pos) > 0:
+        fig.add_trace(
+            go.Scatter(
+                x=[x_lbl[i] for i in bear_pos],
+                y=[float(win["High"].iloc[i]) * 1.0018 for i in bear_pos],
+                mode="markers",
+                name=f"H4 BEAR ENGULF ({len(bear_pos)})",
+                marker=dict(symbol="triangle-down", size=11, color="#ff3333", line=dict(color="#000000", width=1)),
+                hovertemplate="<b>H4 BEARISH ENGULFING</b><br>%{x}<br>High: $%{y:.2f}<extra></extra>",
+            )
+        )
+
+    # Optional SBR / RBS flip markers if exported on mtf_df or via detect_sr_sbr_rbs_trendlines
+    sr_df = None
+    detect_sr_fn = getattr(candlestick_rules, "detect_sr_sbr_rbs_trendlines", None)
+    if callable(detect_sr_fn):
+        try:
+            sr_df = detect_sr_fn(df_1h.tail(220), pivot_k=3, tol_pct=0.0035)
+        except Exception:
+            sr_df = None
+
+    flip_col = None
+    if "h1_sbr_rbs_flip_sig" in win.columns:
+        flip_col = win["h1_sbr_rbs_flip_sig"].to_numpy(dtype=float)
+    elif "sbr_rbs_flip_sig" in win.columns:
+        flip_col = win["sbr_rbs_flip_sig"].to_numpy(dtype=float)
+    elif sr_df is not None and "sbr_rbs_flip_sig" in sr_df.columns:
+        flip_col = sr_df["sbr_rbs_flip_sig"].reindex(win.index).fillna(0.0).to_numpy(dtype=float)
+
+    if flip_col is not None:
+        rbs_pos = np.where(flip_col > 0.0)[0]
+        sbr_pos = np.where(flip_col < 0.0)[0]
+        if len(rbs_pos) > 0:
+            fig.add_trace(
+                go.Scatter(
+                    x=[x_lbl[i] for i in rbs_pos],
+                    y=[float(win["Low"].iloc[i]) * 0.9968 for i in rbs_pos],
+                    mode="markers",
+                    name=f"RBS FLIP ({len(rbs_pos)})",
+                    marker=dict(symbol="diamond", size=7, color="#00bfff"),
+                )
+            )
+        if len(sbr_pos) > 0:
+            fig.add_trace(
+                go.Scatter(
+                    x=[x_lbl[i] for i in sbr_pos],
+                    y=[float(win["High"].iloc[i]) * 1.0032 for i in sbr_pos],
+                    mode="markers",
+                    name=f"SBR FLIP ({len(sbr_pos)})",
+                    marker=dict(symbol="diamond", size=7, color="#ffd600"),
+                )
+            )
+
+    # Causal horizontal Support / Resistance / RBS / SBR levels
+    levels = _extract_causal_sr_levels(df_1h.tail(220), pivot_k=3)
+    if sr_df is not None and len(sr_df) > 0:
+        last_sr = sr_df.iloc[-1]
+        for k_lvl, col_cand in (
+            ("support", ("support_level", "nearest_support")),
+            ("resistance", ("resistance_level", "nearest_resistance")),
+            ("rbs", ("rbs_level",)),
+            ("sbr", ("sbr_level",)),
+        ):
+            for cc in col_cand:
+                if cc in sr_df.columns and pd.notna(last_sr.get(cc)) and float(last_sr.get(cc)) > 0:
+                    levels[k_lvl] = float(last_sr.get(cc))
+                    break
+
+    y_min = float(win["Low"].min())
+    y_max = float(win["High"].max())
+    y_pad = max((y_max - y_min) * 0.25, 1.0)
+    level_styles = [
+        ("support", "SUP", "#00e676", "dash"),
+        ("resistance", "RES", "#ff3333", "dash"),
+        ("rbs", "RBS", "#00bfff", "dot"),
+        ("sbr", "SBR", "#ffd600", "dot"),
+    ]
+    lvl_badges: list[str] = []
+    for k_lvl, tag, clr, dash in level_styles:
+        lv = levels.get(k_lvl)
+        if lv is not None and math.isfinite(lv):
+            lvl_badges.append(f'<span style="color:{clr};">{tag} ${lv:.2f}</span>')
+            if (y_min - y_pad) <= lv <= (y_max + y_pad):
+                fig.add_hline(
+                    y=lv,
+                    line_dash=dash,
+                    line_color=clr,
+                    line_width=1.1,
+                    annotation_text=f"{tag} ${lv:.2f}",
+                    annotation_position="top left",
+                    annotation_font=dict(size=9.5, color=clr, family="IBM Plex Mono, Consolas, monospace"),
+                )
+
+    if sr_df is not None and len(sr_df) > 0:
+        sr_win = sr_df.reindex(win.index)
+        for tl_col, tl_name, tl_clr in (
+            ("trendline_sup_level", "RISING TL SUP", "#00bfff"),
+            ("trendline_res_level", "FALLING TL RES", "#ffd600"),
+        ):
+            if tl_col in sr_win.columns:
+                tl_vals = pd.to_numeric(sr_win[tl_col], errors="coerce")
+                tl_vals = tl_vals.where((tl_vals >= y_min - y_pad) & (tl_vals <= y_max + y_pad))
+                if int(tl_vals.notna().sum()) >= 2:
+                    fig.add_trace(
+                        go.Scatter(
+                            x=x_lbl,
+                            y=tl_vals,
+                            name=tl_name,
+                            mode="lines",
+                            line=dict(color=tl_clr, width=1.1, dash="dot"),
+                            connectgaps=False,
+                        )
+                    )
+
+    _bb_plotly_layout(
+        fig,
+        f"PAT <GO>  AAPL 1H CANDLESTICKS (LAST {len(win)} BARS) — H4 ENGULFING + SR / SBR / RBS LEVELS",
+        height=440,
+        right_axis=True,
+    )
+    fig.update_layout(xaxis_rangeslider_visible=False)
+    fig.update_xaxes(type="category", nticks=10)
+    fig.update_yaxes(tickprefix="$")
+
+    # Latest H4 -> 1H / H4 pattern readout
+    pat_info = describe_latest_pattern(mtf_df, mode="mtf")
+    pat_lbl = str(pat_info.get("label", "NONE (BASELINE LSTM FALLBACK)"))
+    pat_clr = str(pat_info.get("color", "#00bfff"))
+    src_lbl = "LIVE YAHOO FINANCE" if res.get("is_live") else str(res.get("source", "CACHE")).upper()
+    last_ts = str(win.index[-1])
+    last_close = float(win["Close"].iloc[-1])
+    lvl_str = " &bull; ".join(lvl_badges) if lvl_badges else "LEVELS: N/A"
+
+    status_html = (
+        '<div style="background:#050505;border:1px solid #2e2e2e;border-left:3px solid #ff9900;'
+        'padding:8px 12px;margin-bottom:6px;font-family:\'IBM Plex Mono\',monospace;font-size:11px;'
+        'display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center;">'
+        f'<span><b style="color:#ff9900;">1H FEED:</b> {src_lbl} ({int(res.get("n_bars", len(df_1h))):,} BARS) '
+        f'&bull; LAST: <b style="color:#ffffff;">${last_close:.2f}</b> @ {last_ts}</span>'
+        f'<span><b style="color:#ff9900;">LATEST H4&rarr;1H/H4 SIGNAL:</b> '
+        f'<span style="color:{pat_clr};font-weight:700;">{pat_lbl}</span></span>'
+        f'<span><b style="color:#ff9900;">90-BAR H4 ENGULF:</b> '
+        f'<span style="color:#00e676;">{len(bull_pos)} BULL</span> / '
+        f'<span style="color:#ff3333;">{len(bear_pos)} BEAR</span> &bull; {lvl_str}</span>'
+        '</div>'
+    )
+    return fig, status_html
+
+
 def make_multiseed_figure(ms_df: pd.DataFrame | None) -> go.Figure:
     """Bloomberg-styled 5-Seed Robustness grouped bar chart (RMSE & Balanced Accuracy)."""
     fig = make_subplots(
@@ -697,12 +1636,58 @@ def make_multiseed_figure(ms_df: pd.DataFrame | None) -> go.Figure:
     return fig
 
 
-def fetch_live_yahoo_headlines(ticker: str = "AAPL", max_items: int = 8) -> str:
-    _, txt = fetch_live_aapl_quote_and_news(ticker, max_items)
-    return txt
+def fetch_live_yahoo_headlines(ticker: str = "AAPL", max_items: int = 12) -> str:
+    news = fetch_live_financial_news(ticker=ticker, max_items=max_items, timeout=8)
+    return "\n".join(news["headlines"]) if news["is_live"] else ""
 
 
-def _build_hero_header(merged_df: pd.DataFrame, metrics_payload: dict) -> str:
+def _render_live_status_banner(ohlcv_res: dict, news_res: dict) -> str:
+    q_live = bool(ohlcv_res.get("is_live"))
+    q_close = float(ohlcv_res.get("latest_close", 0.0))
+    q_date = str(ohlcv_res.get("latest_date", "N/A"))
+    q_src = str(ohlcv_res.get("source", "UNKNOWN"))
+
+    n_live = bool(news_res.get("is_live"))
+    n_cnt = len(news_res.get("headlines") or [])
+    n_srcs = " + ".join(news_res.get("sources_used") or [])
+    n_ts = str(news_res.get("fetched_at", ""))
+
+    if q_live:
+        q_part = (
+            f'<span style="color:#00e676;font-weight:700;">LIVE QUOTE: ${q_close:,.2f} '
+            f'({q_date} VIA {q_src.upper()})</span>'
+        )
+    else:
+        q_part = (
+            f'<span style="color:#ff3333;font-weight:700;">[OFFLINE STALE DATA: {q_date} — ${q_close:,.2f}] '
+            f'LIVE QUOTE UNAVAILABLE</span>'
+        )
+
+    if n_live:
+        n_part = (
+            f'<span style="color:#00bfff;font-weight:700;">NEWS: {n_cnt} LIVE HEADLINES '
+            f'FROM {n_srcs.upper()} @ {n_ts}</span>'
+        )
+    else:
+        n_part = (
+            '<span style="color:#ff3333;font-weight:700;">LIVE FEED UNAVAILABLE — '
+            'CHECK NETWORK OR PASTE HEADLINES (OR USE MANUAL WHAT-IF PRESETS)</span>'
+        )
+
+    border_col = "#00e676" if (q_live and n_live) else "#ff9900"
+    return (
+        f'<div style="background:#050505;border:1px solid {border_col};padding:6px 10px;'
+        f'margin-bottom:6px;font-size:11px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;">'
+        f'<div>{q_part}</div><div>{n_part}</div></div>'
+    )
+
+
+def _build_hero_header(
+    merged_df: pd.DataFrame,
+    metrics_payload: dict,
+    is_live_quote: bool = True,
+    quote_source: str = "LIVE",
+) -> str:
     latest_close = float(merged_df["Close"].iloc[-1])
     latest_date = pd.to_datetime(merged_df.index[-1]).strftime("%Y-%m-%d")
     models_m = metrics_payload.get("models", {})
@@ -722,6 +1707,17 @@ def _build_hero_header(merged_df: pd.DataFrame, metrics_payload: dict) -> str:
     bal_gain = abl.get("bal_acc_gain_pp", round(h_bal - b_bal, 2))
     now_str = datetime.now().strftime("%d %b %Y  %H:%M:%S")
 
+    status_badge = (
+        '<span style="color:#00e676;">ONLINE &bull; LIVE MARKET</span>'
+        if is_live_quote
+        else f'<span style="color:#ff3333;">OFFLINE STALE ({latest_date})</span>'
+    )
+    ref_sub = (
+        f"LIVE {quote_source.upper()} &bull; OVERRIDE BELOW"
+        if is_live_quote
+        else f"OFFLINE STALE CACHE ({latest_date}) &bull; OVERRIDE BELOW"
+    )
+
     return f"""
     <div class="bb-shell">
       <div class="bb-fn-bar">
@@ -733,7 +1729,7 @@ def _build_hero_header(merged_df: pd.DataFrame, metrics_payload: dict) -> str:
           <span class="bb-key bb-key-grn">&lt;GO&gt; LIVE</span>
         </div>
         <div style="color:#ff9900; font-weight:700;">
-          STOCKSENTINEL TERMINAL v2.0 &nbsp;|&nbsp; UITM FYP &nbsp;|&nbsp; <span style="color:#00e676;">ONLINE</span> &nbsp;|&nbsp; {now_str}
+          STOCKSENTINEL TERMINAL &nbsp;|&nbsp; UITM FYP &nbsp;|&nbsp; {status_badge} &nbsp;|&nbsp; {now_str}
         </div>
       </div>
 
@@ -751,7 +1747,7 @@ def _build_hero_header(merged_df: pd.DataFrame, metrics_payload: dict) -> str:
         <div class="bb-stat-cell">
           <div class="bb-stat-lbl">REF CLOSE ({latest_date})</div>
           <div class="bb-stat-val">${latest_close:,.2f}</div>
-          <div class="bb-stat-sub">USD ADJUSTED &bull; OVERRIDE BELOW</div>
+          <div class="bb-stat-sub">{ref_sub}</div>
         </div>
         <div class="bb-stat-cell">
           <div class="bb-stat-lbl">HYBRID RMSE / MAPE</div>
@@ -781,6 +1777,9 @@ def _render_forecast_card(
     hybrid_thr: float,
     agg_sent: float,
     n_headlines: int,
+    warning_note: str | None = None,
+    vol_regime_note: str | None = None,
+    pattern_note: str | None = None,
 ) -> str:
     delta_h = hybrid_price - today_price
     pct_h = (delta_h / max(today_price, 1e-6)) * 100.0
@@ -790,6 +1789,16 @@ def _render_forecast_card(
 
     is_bull = hybrid_prob_up >= hybrid_thr
     conf_pct = (hybrid_prob_up if is_bull else 1.0 - hybrid_prob_up) * 100.0
+    margin = abs(hybrid_prob_up - hybrid_thr)
+    if margin >= 0.08:
+        gate_html = '<span style="color:#00e676;font-weight:700;">HIGH-CONVICTION SIGNAL</span>'
+    else:
+        gate_html = '<span style="color:#ffd600;font-weight:700;">LOW-CONVICTION (HOLD / ABSTAIN ZONE)</span>'
+    vol_html = vol_regime_note or 'VOL REGIME: N/A'
+    pat_html = (
+        pattern_note
+        or 'DAILY PATTERN: <span style="color:#00bfff;font-weight:700;">NONE (BASELINE LSTM FALLBACK)</span>'
+    )
     if is_bull:
         sig = f'<span class="bb-sig-up">&#9650; LONG / BULLISH  P(UP)={hybrid_prob_up*100:.1f}%</span>'
         h_col = "#00e676"
@@ -798,6 +1807,12 @@ def _render_forecast_card(
         h_col = "#ff3333"
 
     imp_col = "#00e676" if sent_impact >= 0 else "#ff3333"
+    warn_html = (
+        f'<div style="background:#2b0c00;border-top:1px solid #ff9900;padding:5px 10px;'
+        f'font-size:10.5px;color:#ffd600;font-weight:700;">[NOTICE] {warning_note}</div>'
+        if warning_note
+        else ""
+    )
     return f"""
     <div class="bb-forecast-box">
       <div class="bb-forecast-hdr">
@@ -827,6 +1842,12 @@ def _render_forecast_card(
           </div>
         </div>
       </div>
+      <div style="background:#050505;border-top:1px solid #2a2a2a;padding:5px 10px;font-size:10.5px;color:#b8b8b8;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;">
+        <span>CONVICTION GATE (|P&minus;&tau;|={margin:.3f}): {gate_html}</span>
+        <span>{pat_html}</span>
+        <span>{vol_html}</span>
+      </div>
+      {warn_html}
     </div>
     """
 
@@ -834,7 +1855,7 @@ def _render_forecast_card(
 def _render_verification_html(lookback: int, n_seq: int, recovered_headlines: int = 0) -> str:
     checks = [
         ("01 INGEST", "OHLC SANITY", "LOW <= OPEN, CLOSE <= HIGH; VOLUME >= 0 ACROSS ALL SESSIONS"),
-        ("02 ALIGN", "16:00 ET CUTOFF + WKND ROLL", f"ZERO DROPPED WEEKEND NEWS ({recovered_headlines} RECOVERED VS v1)"),
+        ("02 ALIGN", "16:00 ET CUTOFF + WKND ROLL", f"ZERO DROPPED WEEKEND NEWS ({recovered_headlines} RECOVERED VS VERSION 1)"),
         ("03 FEAT", "SCALE-INVARIANT STATIONARITY", "12 DIMENSIONLESS RATIOS — ZERO OOD SATURATION ($25 -> $250)"),
         ("04 NLP", "FINBERT PROBABILITY SUM", "P(POS) + P(NEU) + P(NEG) == 1.000; SCORE BOUNDED [-1, +1]"),
         ("05 TENSOR", "LOOKBACK SHAPE INTEGRITY", f"X_BASE=({n_seq}, {lookback}, 12) | SENT_BRANCH=({n_seq}, 8)"),
@@ -847,7 +1868,7 @@ def _render_verification_html(lookback: int, n_seq: int, recovered_headlines: in
     )
     return f"""
     <table class="bb-verify-tbl">
-      <thead><tr><th>STAGE</th><th>VERIFICATION CHECK</th><th>SPECIFICATION (THESIS TABLE 3.5 / v2 AUDIT)</th><th>STATUS</th></tr></thead>
+      <thead><tr><th>STAGE</th><th>VERIFICATION CHECK</th><th>SPECIFICATION (THESIS TABLE 3.5 / VERSION 2 AUDIT)</th><th>STATUS</th></tr></thead>
       <tbody>{rows_html}</tbody>
     </table>
     """
@@ -872,11 +1893,39 @@ def launch_dashboard(
 ):
     import gradio as gr
 
-    latest_close = round(float(merged_df["Close"].iloc[-1]), 2)
-    n_seq = len(merged_df.dropna(subset=["target_close_next"])) - lookback + 1
+    historical_merged_df = merged_df.copy()
+    n_seq = len(historical_merged_df.dropna(subset=["target_close_next"])) - lookback + 1
+    ext_csv_path = Path(__file__).resolve().parent.parent / "raw_data" / "prices" / "AAPL_ohlcv_live_cache.csv"
 
-    def predict_tomorrow(today_price_val: float, headlines_text: str):
-        today_p = float(today_price_val) if today_price_val and today_price_val > 0 else latest_close
+    live_ohlcv = fetch_recent_ohlcv(
+        ticker="AAPL",
+        sessions_needed=140,
+        fallback_df=historical_merged_df,
+        save_extended_path=ext_csv_path,
+    )
+    live_news = fetch_live_financial_news(ticker="AAPL", max_items=12, timeout=8)
+
+    live_merged_df = live_ohlcv["merged_df"]
+    live_latest_close = float(live_ohlcv["latest_close"])
+    live_news_text = "\n".join(live_news["headlines"]) if live_news["is_live"] else ""
+    init_status_banner = _render_live_status_banner(live_ohlcv, live_news)
+
+    def _ensure_df_cols(df_in: pd.DataFrame | None) -> pd.DataFrame:
+        df = (df_in if df_in is not None and len(df_in) >= lookback else live_merged_df).copy()
+        for col in SENTIMENT_FEATURES:
+            if col not in df.columns:
+                df[col] = 0.0
+        return df
+
+    def predict_tomorrow(
+        today_price_val: float,
+        headlines_text: str,
+        active_live_df: pd.DataFrame | None = None,
+        extra_warning: str | None = None,
+    ):
+        df_ctx = _ensure_df_cols(active_live_df)
+        anchor_fb = round(float(df_ctx["Close"].iloc[-1]), 2)
+        today_p, price_warn = _parse_valid_price(today_price_val, anchor_fb)
         parsed = parse_pasted_headlines(headlines_text)
 
         if len(parsed) > 0:
@@ -892,7 +1941,7 @@ def launch_dashboard(
             )
             agg_score, pos_ratio, neg_ratio, log_cnt, has_news = 0.0, 0.0, 0.0, 0.0, 0.0
 
-        win_df = merged_df.tail(lookback).copy()
+        win_df = df_ctx.tail(lookback).copy()
         prev_ema3 = float(win_df["sent_ema3"].iloc[-2]) if len(win_df) >= 2 else 0.0
         prev_ema5 = float(win_df["sent_ema5"].iloc[-2]) if len(win_df) >= 2 else 0.0
         new_ema3 = 0.5 * agg_score + 0.5 * prev_ema3
@@ -928,10 +1977,83 @@ def launch_dashboard(
         pred_b = float(returns_to_prices(np.array([today_p]), np.array([ret_b]), is_pct=True)[0])
         pred_h = float(returns_to_prices(np.array([today_p]), np.array([ret_h]), is_pct=True)[0])
 
-        card_html = _render_forecast_card(today_p, pred_h, pred_b, prob_h, hybrid_threshold, agg_score, len(scored))
-        traj_fig = make_tomorrow_trajectory_figure(merged_df, today_p, pred_h, pred_b)
+        closes_ctx = df_ctx["Close"].astype(float).to_numpy()
+        if len(closes_ctx) >= 22:
+            lr_ctx = np.diff(np.log(np.clip(closes_ctx, 1e-8, None)))
+            rv5_c = float(np.std(lr_ctx[-5:], ddof=0)) * math.sqrt(252.0) * 100.0
+            rv20_c = max(float(np.std(lr_ctx[-20:], ddof=0)) * math.sqrt(252.0) * 100.0, 1e-6)
+            if rv5_c > rv20_c * 1.15:
+                vol_note = f'VOL REGIME: <span style="color:#ff3333;font-weight:700;">ELEVATED</span> (RV5 {rv5_c:.1f}% vs RV20 {rv20_c:.1f}%)'
+            else:
+                vol_note = f'VOL REGIME: <span style="color:#00bfff;font-weight:700;">NORMAL</span> (RV5 {rv5_c:.1f}% vs RV20 {rv20_c:.1f}%)'
+        else:
+            vol_note = None
+
+        try:
+            if all(col in df_ctx.columns for col in ("Open", "High", "Low", "Close")) and len(df_ctx) >= 5:
+                daily_rules = compute_candlestick_features(df_ctx, prefix="")
+                pat_info = describe_latest_pattern(daily_rules, mode="daily")
+                pat_lbl = str(pat_info.get("label", "NONE (BASELINE LSTM FALLBACK)"))
+                pat_clr = str(pat_info.get("color", "#00bfff"))
+                pat_note = f'DAILY PATTERN: <span style="color:{pat_clr};font-weight:700;">{pat_lbl}</span>'
+            else:
+                pat_note = 'DAILY PATTERN: <span style="color:#00bfff;font-weight:700;">NONE (BASELINE LSTM FALLBACK)</span>'
+        except Exception:
+            pat_note = 'DAILY PATTERN: <span style="color:#00bfff;font-weight:700;">NONE (BASELINE LSTM FALLBACK)</span>'
+
+        notes = [n for n in (extra_warning, price_warn) if n]
+        card_html = _render_forecast_card(
+            today_p,
+            pred_h,
+            pred_b,
+            prob_h,
+            hybrid_threshold,
+            agg_score,
+            len(scored),
+            warning_note=" | ".join(notes) if notes else None,
+            vol_regime_note=vol_note,
+            pattern_note=pat_note,
+        )
+        traj_fig = make_tomorrow_trajectory_figure(df_ctx, today_p, pred_h, pred_b)
         gauge_fig = make_sentiment_gauge(agg_score)
         return card_html, traj_fig, gauge_fig, scored
+
+    def refresh_live_feed():
+        ohlcv_res = fetch_recent_ohlcv(
+            ticker="AAPL",
+            sessions_needed=140,
+            fallback_df=historical_merged_df,
+            save_extended_path=ext_csv_path,
+            use_cache=False,
+        )
+        news_res = fetch_live_financial_news(ticker="AAPL", max_items=12, timeout=8, use_cache=False)
+        new_live_df = ohlcv_res["merged_df"]
+        new_close = float(ohlcv_res["latest_close"])
+        new_headlines = "\n".join(news_res["headlines"]) if news_res["is_live"] else ""
+        status_html = _render_live_status_banner(ohlcv_res, news_res)
+        hero_html_val = _build_hero_header(
+            new_live_df,
+            metrics_payload,
+            is_live_quote=bool(ohlcv_res["is_live"]),
+            quote_source=str(ohlcv_res["source"]),
+        )
+        card_html, traj_fig, gauge_fig, scored = predict_tomorrow(
+            new_close,
+            new_headlines,
+            new_live_df,
+            extra_warning=ohlcv_res.get("warning"),
+        )
+        return (
+            new_live_df,
+            new_close,
+            new_headlines,
+            status_html,
+            hero_html_val,
+            card_html,
+            traj_fig,
+            gauge_fig,
+            scored,
+        )
 
     def run_swarm_tab(
         today_price_val: float,
@@ -941,8 +2063,11 @@ def launch_dashboard(
         n_agents_val: int,
         n_rounds_val: int,
         seed_val: int,
+        active_live_df: pd.DataFrame | None = None,
     ):
-        today_p = float(today_price_val) if today_price_val and today_price_val > 0 else latest_close
+        df_ctx = _ensure_df_cols(active_live_df)
+        anchor_fb = round(float(df_ctx["Close"].iloc[-1]), 2)
+        today_p, _ = _parse_valid_price(today_price_val, anchor_fb)
         parsed = parse_pasted_headlines(headlines_text)
         if len(parsed) > 0:
             scored = finbert_scorer.score_texts(parsed["headline"].tolist())
@@ -966,7 +2091,7 @@ def launch_dashboard(
             shock_score = 0.0
 
         # Compute real Dual-Head LSTM + Baseline LSTM anchor
-        win_df = merged_df.tail(lookback).copy()
+        win_df = df_ctx.tail(lookback).copy()
         prev_ema3 = float(win_df["sent_ema3"].iloc[-2]) if len(win_df) >= 2 else 0.0
         prev_ema5 = float(win_df["sent_ema5"].iloc[-2]) if len(win_df) >= 2 else 0.0
         new_ema3 = 0.5 * agg_score + 0.5 * prev_ema3
@@ -1021,24 +2146,31 @@ def launch_dashboard(
             sim["transcript_df"],
         )
 
-    init_card, init_traj, init_gauge, init_table = predict_tomorrow(latest_close, SAMPLE_BULLISH)
+    init_card, init_traj, init_gauge, init_table = predict_tomorrow(
+        live_latest_close,
+        live_news_text,
+        live_merged_df,
+        extra_warning=live_ohlcv.get("warning"),
+    )
     init_sw_html, init_sw_traj, init_sw_kg, init_sw_heat, init_sw_wire = run_swarm_tab(
-        latest_close,
-        SAMPLE_BULLISH,
+        live_latest_close,
+        live_news_text,
         SHOCK_PRESETS["TARIFF SHOCK (-)"],
         5,
         60,
         10,
         42,
+        live_merged_df,
     )
 
     def run_port_tab(cap_val: float, bps_val: float, mode_val: str, edge_val: float):
         res = run_portfolio_backtest(pred_df, initial_capital=cap_val, slippage_bps=bps_val, mode=mode_val, min_edge_pct=edge_val)
         return res["kpi_html"], res["figure"], res["summary_df"]
 
-    def run_xai_tab(price_val: float, hl_text: str):
+    def run_xai_tab(price_val: float, hl_text: str, active_live_df: pd.DataFrame | None = None):
+        df_ctx = _ensure_df_cols(active_live_df)
         res = run_explainable_ai(
-            merged_df=merged_df,
+            merged_df=df_ctx,
             price_scaler=price_scaler,
             sent_scaler=sent_scaler,
             hybrid_model=hybrid_model,
@@ -1049,9 +2181,17 @@ def launch_dashboard(
         )
         return res["fig_loo"], res["fig_surf"], res["loo_df"]
 
-    def run_mc_tab(price_val: float, drift_val: float, horizon_val: int, paths_val: int, vol_val: float):
+    def run_mc_tab(
+        price_val: float,
+        drift_val: float,
+        horizon_val: int,
+        paths_val: int,
+        vol_val: float,
+        active_live_df: pd.DataFrame | None = None,
+    ):
+        df_ctx = _ensure_df_cols(active_live_df)
         res = run_monte_carlo_risk(
-            merged_df=merged_df,
+            merged_df=df_ctx,
             anchor_price=price_val,
             daily_drift_pct=drift_val,
             horizon_days=int(horizon_val),
@@ -1061,10 +2201,10 @@ def launch_dashboard(
         return res["kpi_html"], res["figure"]
 
     init_port_html, init_port_fig, init_port_df = run_port_tab(10000.0, 10.0, "Long-Only (Cash on Bear)", 0.0)
-    init_xai_loo, init_xai_surf, init_xai_df = run_xai_tab(latest_close, SAMPLE_MIXED)
-    init_mc_html, init_mc_fig = run_mc_tab(latest_close, 0.12, 10, 1000, 1.0)
-    init_opt_html, init_opt_fig = fetch_live_options_smile(fallback_price=230.0)
-    init_des_html, init_des_fig, init_des_df = fetch_aapl_company_desk()
+    init_xai_loo, init_xai_surf, init_xai_df = run_xai_tab(live_latest_close, live_news_text, live_merged_df)
+    init_mc_html, init_mc_fig = run_mc_tab(live_latest_close, 0.12, 10, 1000, 1.0, live_merged_df)
+    init_opt_html, init_opt_fig = fetch_live_options_smile(fallback_price=live_latest_close)
+    init_des_html, init_des_fig, init_des_df = fetch_aapl_company_desk(fallback_price=live_latest_close)
 
     bb_theme = gr.themes.Base(
         radius_size=gr.themes.sizes.radius_none,
@@ -1086,12 +2226,20 @@ def launch_dashboard(
         launch_extra = {"css": BLOOMBERG_CSS}
 
     with blocks_ctx as demo:
-        gr.HTML(_build_hero_header(merged_df, metrics_payload))
+        live_df_state = gr.State(live_merged_df)
+        hero_header = gr.HTML(
+            _build_hero_header(
+                live_merged_df,
+                metrics_payload,
+                is_live_quote=bool(live_ohlcv["is_live"]),
+                quote_source=str(live_ohlcv["source"]),
+            )
+        )
 
         with gr.Row():
             cmd_in = gr.Textbox(
                 value="AAPL US EQUITY <HELP>",
-                label="BLOOMBERG COMMAND LINE (TRY: GO | GP | GIP | SWARM | PORT | XAI | OVME | DES)",
+                label="BLOOMBERG COMMAND LINE (TRY: GO | GP | GIP | SWARM | PORT | XAI | OVME | DES | PAT)",
                 scale=9,
             )
             cmd_btn = gr.Button("<GO>", variant="primary", scale=1)
@@ -1101,21 +2249,26 @@ def launch_dashboard(
 
         with gr.Tabs():
             with gr.Tab("1) T+1 FORECAST <GO>"):
+                live_status_banner = gr.HTML(value=init_status_banner)
                 with gr.Row():
                     with gr.Column(scale=4):
-                        gr.HTML('<div class="bb-panel-hdr">[INPUT] TODAY\'S AAPL PRICE &amp; NEWS WIRE</div>')
-                        today_price_in = gr.Number(value=latest_close, label="TODAY'S AAPL CLOSE (USD)", precision=2)
+                        gr.HTML('<div class="bb-panel-hdr">[INPUT] TODAY\'S AAPL PRICE &amp; LIVE NEWS WIRE</div>')
+                        today_price_in = gr.Number(value=live_latest_close, label="TODAY'S AAPL CLOSE (USD)", precision=2)
                         headlines_in = gr.Textbox(
-                            value=SAMPLE_BULLISH, lines=7,
-                            label="NEWS WIRE HEADLINES (1 PER LINE)",
-                            placeholder="PASTE REUTERS / BLOOMBERG / YAHOO FINANCE HEADLINES...",
+                            value=live_news_text, lines=7,
+                            label="LIVE SCRAPED NEWS WIRE (1 PER LINE — EDIT OR PASTE)",
+                            placeholder="LIVE RSS/WEB HEADLINES APPEAR HERE WHEN ONLINE, OR PASTE HEADLINES...",
                         )
                         with gr.Row():
                             btn_live = gr.Button("FETCH LIVE AAPL QUOTE + NEWS", size="sm")
+                        gr.HTML(
+                            '<div style="font-size:10px;color:#b8b8b8;margin-top:4px;margin-bottom:2px;font-weight:700;">'
+                            '[MANUAL WHAT-IF SCENARIO PRESETS &mdash; NOT LIVE NEWS]</div>'
+                        )
                         with gr.Row():
-                            btn_bull = gr.Button("BULL CASE", size="sm")
-                            btn_bear = gr.Button("BEAR CASE", size="sm")
-                            btn_mix = gr.Button("MIXED", size="sm")
+                            btn_bull = gr.Button("WHAT-IF: BULL CASE", size="sm")
+                            btn_bear = gr.Button("WHAT-IF: BEAR CASE", size="sm")
+                            btn_mix = gr.Button("WHAT-IF: MIXED", size="sm")
                         run_btn = gr.Button("EXECUTE FINBERT + LSTM FORECAST <GO>", variant="primary", size="lg")
                         gr.HTML(
                             '<div style="font-size:10px;color:#7a7a7a;margin-top:6px;border-top:1px solid #1f1f1f;padding-top:6px;">'
@@ -1134,13 +2287,26 @@ def launch_dashboard(
                 gr.HTML('<div class="bb-panel-hdr">[NI AAPL] PER-HEADLINE PROSUSAI/FINBERT SCORING TAPE</div>')
                 sent_table = gr.Dataframe(value=init_table, interactive=False, wrap=True)
 
-                btn_live.click(fn=fetch_live_aapl_quote_and_news, outputs=[today_price_in, headlines_in])
+                btn_live.click(
+                    fn=refresh_live_feed,
+                    outputs=[
+                        live_df_state,
+                        today_price_in,
+                        headlines_in,
+                        live_status_banner,
+                        hero_header,
+                        forecast_card,
+                        traj_plot,
+                        gauge_plot,
+                        sent_table,
+                    ],
+                )
                 btn_bull.click(fn=lambda: SAMPLE_BULLISH, outputs=headlines_in)
                 btn_bear.click(fn=lambda: SAMPLE_BEARISH, outputs=headlines_in)
                 btn_mix.click(fn=lambda: SAMPLE_MIXED, outputs=headlines_in)
                 run_btn.click(
-                    fn=predict_tomorrow,
-                    inputs=[today_price_in, headlines_in],
+                    fn=lambda p, h, df_s: predict_tomorrow(p, h, df_s),
+                    inputs=[today_price_in, headlines_in, live_df_state],
                     outputs=[forecast_card, traj_plot, gauge_plot, sent_table],
                 )
 
@@ -1149,7 +2315,7 @@ def launch_dashboard(
                     with gr.Column(scale=7):
                         gr.Plot(value=make_backtest_figure(pred_df))
                     with gr.Column(scale=5):
-                        gr.Plot(value=make_sentiment_timeline_figure(merged_df))
+                        gr.Plot(value=make_sentiment_timeline_figure(historical_merged_df))
 
                 gr.HTML('<div class="bb-panel-hdr">[COMP] QUANTITATIVE MODEL LEADERBOARD (IDENTICAL CHRONOLOGICAL TEST SET)</div>')
                 gr.Dataframe(value=metrics_df, interactive=False)
@@ -1174,10 +2340,18 @@ def launch_dashboard(
                     gr.Plot(value=tfm_fig)
                     gr.Dataframe(value=tfm_lb, interactive=False)
 
+                adv_json = Path(pred_csv_path).parent.parent / "advanced_targets_metrics.json"
+                adv_fig, adv_tbl, adv_banner = make_advanced_targets_section(adv_json)
+                if adv_fig is not None:
+                    gr.HTML('<div class="bb-panel-hdr">[ADV] HONEST ACCURACY EXTENSIONS — SELECTIVE, MULTI-HORIZON &amp; VOLATILITY REGIME</div>')
+                    gr.HTML(adv_banner)
+                    gr.Plot(value=adv_fig)
+                    gr.Dataframe(value=adv_tbl, interactive=False)
+
                 gr.File(value=str(pred_csv_path), label="EXPORT TEST PREDICTIONS CSV (AAPL_test_predictions.csv)")
 
             with gr.Tab("3) TECHNICALS & AUDIT <GIP>"):
-                gr.Plot(value=make_technical_figure(merged_df))
+                gr.Plot(value=make_technical_figure(live_merged_df))
                 gr.HTML('<div class="bb-panel-hdr">[AUDIT] AUTOMATED PIPELINE VERIFICATION SUITE (THESIS TABLE 3.5)</div>')
                 gr.HTML(_render_verification_html(lookback=lookback, n_seq=n_seq, recovered_headlines=recovered_headlines))
 
@@ -1192,11 +2366,12 @@ def launch_dashboard(
                 with gr.Row():
                     with gr.Column(scale=4):
                         gr.HTML('<div class="bb-panel-hdr">[SEED + GOD\'S-EYE SHOCK CONTROLS]</div>')
-                        sw_price_in = gr.Number(value=latest_close, label="ANCHOR AAPL CLOSE (USD)", precision=2)
+                        sw_price_in = gr.Number(value=live_latest_close, label="ANCHOR AAPL CLOSE (USD)", precision=2)
                         sw_headlines_in = gr.Textbox(
-                            value=SAMPLE_BULLISH,
+                            value=live_news_text,
                             lines=4,
-                            label="INITIAL SEED NEWS WIRE (SCORED BY FINBERT)",
+                            label="INITIAL SEED NEWS WIRE (LIVE SCRAPED OR PASTE)",
+                            placeholder="LIVE HEADLINES WHEN ONLINE, OR PASTE CUSTOM SEED HEADLINES...",
                         )
                         sw_preset_dd = gr.Dropdown(
                             choices=list(SHOCK_PRESETS.keys()),
@@ -1232,7 +2407,7 @@ def launch_dashboard(
                 sw_preset_dd.change(fn=lambda k: SHOCK_PRESETS.get(k, ""), inputs=sw_preset_dd, outputs=sw_shock_in)
                 sw_run_btn.click(
                     fn=run_swarm_tab,
-                    inputs=[sw_price_in, sw_headlines_in, sw_shock_in, sw_shock_r_sl, sw_agents_sl, sw_rounds_sl, sw_seed_in],
+                    inputs=[sw_price_in, sw_headlines_in, sw_shock_in, sw_shock_r_sl, sw_agents_sl, sw_rounds_sl, sw_seed_in, live_df_state],
                     outputs=[sw_report_html, sw_traj_plot, sw_kg_plot, sw_heat_plot, sw_wire_tbl],
                 )
 
@@ -1262,8 +2437,13 @@ def launch_dashboard(
                 gr.HTML('<div class="bb-panel-hdr">[XAI] LEAVE-ONE-OUT HEADLINE USD ATTRIBUTION &amp; NEURAL DECISION BOUNDARY</div>')
                 with gr.Row():
                     with gr.Column(scale=4):
-                        xai_price_in = gr.Number(value=latest_close, label="ANCHOR AAPL CLOSE (USD)", precision=2)
-                        xai_hl_in = gr.Textbox(value=SAMPLE_MIXED, lines=6, label="HEADLINES TO ATTRIBUTE (1 PER LINE)")
+                        xai_price_in = gr.Number(value=live_latest_close, label="ANCHOR AAPL CLOSE (USD)", precision=2)
+                        xai_hl_in = gr.Textbox(
+                            value=live_news_text,
+                            lines=6,
+                            label="HEADLINES TO ATTRIBUTE (1 PER LINE)",
+                            placeholder="LIVE HEADLINES WHEN ONLINE, OR PASTE HEADLINES TO ATTRIBUTE...",
+                        )
                         xai_run_btn = gr.Button("COMPUTE LOO ATTRIBUTION &amp; SURFACE <GO>", variant="primary")
                     with gr.Column(scale=8):
                         xai_loo_plot = gr.Plot(value=init_xai_loo)
@@ -1272,14 +2452,14 @@ def launch_dashboard(
                 xai_tbl = gr.Dataframe(value=init_xai_df, interactive=False, wrap=True)
                 xai_run_btn.click(
                     fn=run_xai_tab,
-                    inputs=[xai_price_in, xai_hl_in],
+                    inputs=[xai_price_in, xai_hl_in, live_df_state],
                     outputs=[xai_loo_plot, xai_surf_plot, xai_tbl],
                 )
 
             with gr.Tab("7) RISK & OPTIONS <OVME>"):
                 gr.HTML('<div class="bb-panel-hdr">[MC] 1,000-PATH MONTE CARLO FAN CONE &amp; TAIL RISK (VaR / CVaR 95%)</div>')
                 with gr.Row():
-                    mc_price_in = gr.Number(value=latest_close, label="SPOT / ANCHOR PRICE ($)", precision=2)
+                    mc_price_in = gr.Number(value=live_latest_close, label="SPOT / ANCHOR PRICE ($)", precision=2)
                     mc_drift_sl = gr.Slider(-0.5, 0.5, value=0.12, step=0.02, label="DAILY DRIFT (% / DAY)")
                     mc_hor_sl = gr.Slider(5, 30, value=10, step=1, label="HORIZON (TRADING DAYS)")
                     mc_paths_sl = gr.Slider(500, 2500, value=1000, step=250, label="GBM PATHS")
@@ -1289,7 +2469,7 @@ def launch_dashboard(
                 mc_fig = gr.Plot(value=init_mc_fig)
                 mc_run_btn.click(
                     fn=run_mc_tab,
-                    inputs=[mc_price_in, mc_drift_sl, mc_hor_sl, mc_paths_sl, mc_vol_sl],
+                    inputs=[mc_price_in, mc_drift_sl, mc_hor_sl, mc_paths_sl, mc_vol_sl, live_df_state],
                     outputs=[mc_kpi_html, mc_fig],
                 )
 
@@ -1306,7 +2486,51 @@ def launch_dashboard(
                 des_fig = gr.Plot(value=init_des_fig)
                 gr.HTML('<div class="bb-panel-hdr">[ERN TAPE] QUARTERLY EPS ACTUAL vs. WALL STREET CONSENSUS</div>')
                 des_tbl = gr.Dataframe(value=init_des_df, interactive=False)
-                des_btn.click(fn=fetch_aapl_company_desk, outputs=[des_html, des_fig, des_tbl])
+                des_btn.click(fn=lambda p: fetch_aapl_company_desk(fallback_price=p), inputs=mc_price_in, outputs=[des_html, des_fig, des_tbl])
+
+            with gr.Tab("9) CANDLESTICK & 4H->1H MTF <PAT>"):
+                pat_metrics_json = Path(pred_csv_path).parent.parent / "candlestick_guided_metrics.json"
+                pat_intraday_csv = Path(__file__).resolve().parent.parent / "raw_data" / "prices" / "AAPL_1h_730d.csv"
+                pat_abl_fig, pat_lb_df, pat_w_df, pat_banner = make_candlestick_mtf_section(
+                    pat_metrics_json, intraday_csv_path=pat_intraday_csv
+                )
+                init_pat_candle_fig, init_pat_status = make_intraday_candlestick_figure(
+                    intraday_csv_path=pat_intraday_csv if pat_intraday_csv.exists() else None,
+                    force_refresh=False,
+                )
+
+                gr.HTML('<div class="bb-panel-hdr">[PAT] NEURO-SYMBOLIC CANDLESTICK-GUIDED LSTM &mdash; 4H&rarr;1H / 4H&rarr;H4 MTF &amp; SR/SBR/RBS/TRENDLINES</div>')
+                if pat_banner:
+                    gr.HTML(pat_banner)
+                else:
+                    gr.HTML(
+                        '<div style="background:#1a0a00;border:1px solid #ff9900;padding:8px 12px;margin-bottom:8px;'
+                        'font-family:\'IBM Plex Mono\',monospace;font-size:11px;color:#ffd600;">'
+                        '[PAT] Run <code>python src/rule_guided_lstm.py</code> to generate '
+                        '<code>results/candlestick_guided_metrics.json</code> for full Option A &amp; Option B ablations.</div>'
+                    )
+
+                pat_refresh_btn = gr.Button("REFRESH LIVE 1H / H4 AAPL CANDLES <GO>", variant="primary", size="sm")
+                pat_status_html = gr.HTML(value=init_pat_status)
+                pat_candle_plot = gr.Plot(value=init_pat_candle_fig)
+
+                def _refresh_intraday_candles():
+                    return make_intraday_candlestick_figure(intraday_csv_path=pat_intraday_csv, force_refresh=True)
+
+                pat_refresh_btn.click(
+                    fn=_refresh_intraday_candles,
+                    outputs=[pat_candle_plot, pat_status_html],
+                )
+
+                if pat_abl_fig is not None:
+                    gr.HTML('<div class="bb-panel-hdr">[PAT ABLATION] OPTION A (DAILY T+1) vs. OPTION B (INTRADAY 4H&rarr;1H &amp; 4H&rarr;H4)</div>')
+                    gr.Plot(value=pat_abl_fig)
+                if pat_lb_df is not None and len(pat_lb_df) > 0:
+                    gr.HTML('<div class="bb-panel-hdr">[PAT LEADERBOARD] OPTION A, 4H&rarr;1H, 4H&rarr;H4 &amp; SR / SBR / RBS / TRENDLINE RULES</div>')
+                    gr.Dataframe(value=pat_lb_df, interactive=False)
+                if pat_w_df is not None and len(pat_w_df) > 0:
+                    gr.HTML('<div class="bb-panel-hdr">[PAT WEIGHTS] LEARNED ALGORITHMICGUIDANCELAYER PATTERN WEIGHTS (DAILY vs. INTRADAY)</div>')
+                    gr.Dataframe(value=pat_w_df, interactive=False)
 
     if open_edge:
         import socket, subprocess, threading, time

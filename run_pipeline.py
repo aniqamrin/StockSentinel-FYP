@@ -15,15 +15,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+_mpl_dir = ROOT / ".mpl_cache"
+_keras_dir = _mpl_dir / "keras"
+_mpl_dir.mkdir(parents=True, exist_ok=True)
+_keras_dir.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(_mpl_dir))
+os.environ.setdefault("KERAS_HOME", str(_keras_dir))
 
 import joblib
 import numpy as np
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -94,6 +102,7 @@ def run_full_experiment(run_multiseed: bool = True, epochs: int = 120, seed: int
         raise FileNotFoundError(f"Expected {scored_path}")
     scored_df = pd.read_csv(scored_path)
     print(f"[news] Loaded {len(scored_df):,} real FinBERT-scored AAPL headlines from {scored_path.name}")
+    news_ts = pd.to_datetime(scored_df["date_east"], errors="coerce", utc=True).dt.tz_localize(None)
 
     # 2. Load real AAPL prices covering the FULL 2016-2020 news window (zero truncation!)
     merged_v1 = ROOT / "data" / "aapl_price_sentiment_merged.csv"
@@ -114,7 +123,6 @@ def run_full_experiment(run_multiseed: bool = True, epochs: int = 120, seed: int
         price_win = price_full.loc[win_start:win_end].copy()
 
     # 3. Cutoff-aware alignment (recovers weekend & holiday headlines!)
-    news_ts = pd.to_datetime(scored_df["date_east"], errors="coerce", utc=True).dt.tz_localize(None)
     tdates = pd.DatetimeIndex(price_win.index).normalize()
     naive_days = news_ts.dt.normalize()
     naive_matched = int(naive_days.isin(tdates).sum())

@@ -90,32 +90,37 @@
         <span class="k k-yel">F1 HELP</span>
         <span class="k k-yel">F8 EQUITY</span>
         <span class="k k-blu">LSTM+FINBERT</span>
-        <span class="k k-grn">&lt;GO&gt; PREVIEW</span>
+        <span class="k k-grn">&lt;GO&gt; STATIC PREVIEW</span>
       </div>
-      <div style="color:#ff9900; font-weight:700;">STOCKSENTINEL TERMINAL v2.0 &nbsp;|&nbsp; BLOOMBERG 80s EDITION &nbsp;|&nbsp; UITM FYP</div>
+      <div style="color:#ff9900; font-weight:700;">STOCKSENTINEL TERMINAL v2.0 &nbsp;|&nbsp; OFFLINE HTML PREVIEW &nbsp;|&nbsp; UITM FYP</div>
     </div>
     <div class="cmd-bar">
       <div><span class="prompt">AAPL US EQUITY &lt;GO&gt;</span> &nbsp; APPLE INC &bull; NASDAQ GS &bull; DUAL-HEAD LSTM + PROSUSAI/FINBERT</div>
-      <div style="color:#ffd600; font-size:11px;">RMSE $2.0824 &nbsp;|&nbsp; MAPE 1.9977% &nbsp;|&nbsp; DIRACC 55.84%</div>
+      <div style="color:#ffd600; font-size:11px;">STATIC PREVIEW (LAUNCH GRADIO SERVER FOR LIVE RSS SCRAPING &amp; REAL FINBERT+LSTM)</div>
     </div>
+  </div>
+
+  <div style="background:#1a0d00;border:1px solid #ff9900;color:#ffd600;padding:6px 10px;margin-bottom:6px;font-size:11px;font-weight:700;">
+    [STATIC OFFLINE PREVIEW] This standalone HTML file uses a lightweight browser heuristic and manual What-If presets for layout preview only. Run <code>Launch_StockSentinel.bat</code> or <code>python run_pipeline.py --serve-only</code> for real live RSS/web scraping, live AAPL OHLCV, and ProsusAI/FinBERT + Dual-Head LSTM inference.
   </div>
 
   <div class="grid">
     <div class="panel">
-      <div class="hdr">[INPUT] TODAY'S AAPL PRICE &amp; NEWS WIRE</div>
+      <div class="hdr">[INPUT] TODAY'S AAPL PRICE &amp; WHAT-IF WIRE</div>
       <label for="priceIn">TODAY'S AAPL CLOSE (USD)</label>
-      <input id="priceIn" type="number" step="0.01" value="230.00" />
-      <label for="newsIn">NEWS WIRE HEADLINES (1 PER LINE)</label>
+      <input id="priceIn" type="number" step="0.01" value="337.76" />
+      <label for="newsIn">WHAT-IF HEADLINES (1 PER LINE)</label>
       <textarea id="newsIn">Apple reports record quarterly revenue and beats Wall Street EPS expectations
 Apple Services revenue hits all-time high as global active device base surpasses 2.2 billion
 Analysts upgrade AAPL price target citing strong iPhone demand and Apple Intelligence adoption
 Apple announces $110 billion share buyback authorization and raises quarterly dividend</textarea>
+      <div style="font-size:10px;color:#b8b8b8;margin-bottom:4px;font-weight:700;">[MANUAL WHAT-IF SCENARIO PRESETS — NOT LIVE NEWS]</div>
       <div class="btn-row">
-        <button onclick="loadPreset('bull')">BULL CASE</button>
-        <button onclick="loadPreset('bear')">BEAR CASE</button>
-        <button onclick="loadPreset('mix')">MIXED</button>
+        <button onclick="loadPreset('bull')">WHAT-IF: BULL</button>
+        <button onclick="loadPreset('bear')">WHAT-IF: BEAR</button>
+        <button onclick="loadPreset('mix')">WHAT-IF: MIXED</button>
       </div>
-      <button class="btn-go" onclick="runForecast()">EXECUTE FINBERT + LSTM FORECAST &lt;GO&gt;</button>
+      <button class="btn-go" onclick="runForecast()">SIMULATE PREVIEW FORECAST &lt;GO&gt;</button>
     </div>
 
     <div class="panel">
@@ -180,7 +185,7 @@ function scoreLine(line) {
 }
 function loadPreset(k) { document.getElementById("newsIn").value = PRESETS[k]; runForecast(); }
 function runForecast() {
-  const p0 = parseFloat(document.getElementById("priceIn").value) || 230.00;
+  const p0 = parseFloat(document.getElementById("priceIn").value) || 337.76;
   const scored = document.getElementById("newsIn").value.split("\n").map(s => s.trim()).filter(Boolean).map(scoreLine);
   const agg = scored.length ? scored.reduce((a, b) => a + b.score, 0) / scored.length : 0;
   const basP = p0 * Math.exp(0.0002), hybP = p0 * Math.exp(0.0002 + agg * 0.0035);
