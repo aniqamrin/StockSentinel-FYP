@@ -1194,5 +1194,189 @@ class TestR7CandlestickGuidedLSTM(unittest.TestCase):
         self.assertEqual(docx_hits, [], f"Forbidden terms found in thesis docx: {docx_hits}")
 
 
+# ===========================================================================
+# R8: Interactive Animated T+1 Forecast Stage & Plotly Trajectory
+# ===========================================================================
+class TestR8InteractiveAnimatedChart(unittest.TestCase):
+    def test_render_animated_forecast_stage_up_down_force_speeds_and_tokens(self) -> None:
+        import re
+        from src.forecast_animator import (
+            ANIMATION_SPEED_SECONDS,
+            render_animated_forecast_stage_html,
+        )
+
+        self.assertAlmostEqual(ANIMATION_SPEED_SECONDS["Slow"], 2.4, places=3)
+        self.assertAlmostEqual(ANIMATION_SPEED_SECONDS["Normal"], 1.35, places=3)
+        self.assertAlmostEqual(ANIMATION_SPEED_SECONDS["Fast"], 0.7, places=3)
+
+        df = _make_live_merged_window(end_price=230.0, n_days=90, seed=42)
+
+        # UP state
+        html_up = render_animated_forecast_stage_html(
+            df,
+            today_price=230.0,
+            hybrid_pred=235.75,
+            baseline_pred=232.10,
+            prob_up=0.72,
+            threshold=0.50,
+            speed="Normal",
+            replay_token=None,
+            force_direction=None,
+        )
+        self.assertIn("#00e676", html_up.lower())
+        self.assertIn("▲", html_up)
+        self.assertIn("@keyframes", html_up)
+        self.assertIn("prefers-reduced-motion", html_up)
+        self.assertIn("<svg", html_up)
+        self.assertNotIn("<script", html_up.lower())
+        self.assertRegex(html_up, r"\+\d+\.\d{2}%")
+        self.assertIn("1.35s", html_up)
+
+        # Auto-generated replay tokens must be distinct across consecutive calls
+        html_up_2 = render_animated_forecast_stage_html(
+            df,
+            today_price=230.0,
+            hybrid_pred=235.75,
+            baseline_pred=232.10,
+            prob_up=0.72,
+            threshold=0.50,
+            speed="Normal",
+            replay_token=None,
+        )
+        m1 = re.search(r'id="(ss-stage-[^"]+)"', html_up)
+        m2 = re.search(r'id="(ss-stage-[^"]+)"', html_up_2)
+        self.assertIsNotNone(m1)
+        self.assertIsNotNone(m2)
+        self.assertNotEqual(m1.group(1), m2.group(1), "Auto replay_token must differ per call")
+
+        # DOWN state
+        html_dn = render_animated_forecast_stage_html(
+            df,
+            today_price=230.0,
+            hybrid_pred=224.25,
+            baseline_pred=227.40,
+            prob_up=0.28,
+            threshold=0.50,
+            speed="Normal",
+        )
+        self.assertIn("#ff3333", html_dn.lower())
+        self.assertIn("▼", html_dn)
+        self.assertIn("@keyframes", html_dn)
+        self.assertIn("prefers-reduced-motion", html_dn)
+        self.assertRegex(html_dn, r"-\d+\.\d{2}%")
+
+        # force_direction="UP" flips a bearish forecast into unmistakable UP preview
+        html_force_up = render_animated_forecast_stage_html(
+            df,
+            today_price=230.0,
+            hybrid_pred=224.25,
+            baseline_pred=227.40,
+            force_direction="UP",
+        )
+        self.assertIn("#00e676", html_force_up.lower())
+        self.assertIn("▲", html_force_up)
+        self.assertRegex(html_force_up, r"\+\d+\.\d{2}%")
+        self.assertIn("PREVIEW: UP", html_force_up)
+
+        # force_direction="DOWN" flips a bullish forecast into unmistakable DOWN preview
+        html_force_dn = render_animated_forecast_stage_html(
+            df,
+            today_price=230.0,
+            hybrid_pred=235.75,
+            baseline_pred=232.10,
+            force_direction="DOWN",
+        )
+        self.assertIn("#ff3333", html_force_dn.lower())
+        self.assertIn("▼", html_force_dn)
+        self.assertRegex(html_force_dn, r"-\d+\.\d{2}%")
+        self.assertIn("PREVIEW: DOWN", html_force_dn)
+
+        # All 3 speeds + unknown fallback
+        for sp_name, exp_sec in (("Slow", "2.4s"), ("Normal", "1.35s"), ("Fast", "0.7s"), ("Unknown", "1.35s")):
+            with self.subTest(speed=sp_name):
+                h_sp = render_animated_forecast_stage_html(
+                    df, today_price=230.0, hybrid_pred=234.0, baseline_pred=231.0, speed=sp_name
+                )
+                self.assertIn(exp_sec, h_sp)
+
+    def test_render_animated_forecast_stage_edge_cases_zero_nan_or_crash(self) -> None:
+        from src.forecast_animator import render_animated_forecast_stage_html
+
+        df_full = _make_live_merged_window(end_price=215.0, n_days=80, seed=11)
+        df_empty = pd.DataFrame(columns=["Open", "High", "Low", "Close", "Volume"])
+        df_short = df_full.tail(1).copy()
+
+        cases = [
+            ("nan_prices", df_full, float("nan"), float("nan"), float("nan")),
+            ("inf_prices", df_full, float("inf"), float("-inf"), float("inf")),
+            ("nonpositive_today", df_full, -50.0, 0.0, -10.0),
+            ("zero_today", df_full, 0.0, 220.0, 218.0),
+            ("equal_flat", df_full, 215.0, 215.0, 215.0),
+            ("none_df", None, 215.0, 220.0, 217.0),
+            ("empty_df", df_empty, 215.0, 210.0, 212.0),
+            ("one_row_df", df_short, 215.0, 219.0, 216.0),
+        ]
+        for label, d_in, tp, hp, bp in cases:
+            with self.subTest(case=label):
+                out = render_animated_forecast_stage_html(d_in, tp, hp, bp)
+                self.assertIsInstance(out, str)
+                self.assertIn("<svg", out)
+                low = out.lower()
+                self.assertNotIn("nan", low, f"Found 'nan' in rendered HTML for case {label}")
+                self.assertNotIn("$inf", low, f"Found '$inf' in rendered HTML for case {label}")
+
+    def test_animated_trajectory_figure_frames_controls_colors_and_unscaled_60d(self) -> None:
+        import plotly.graph_objects as go
+        from src.dashboard import make_tomorrow_trajectory_figure
+        from src.forecast_animator import build_animated_tomorrow_trajectory_figure
+
+        df = _make_live_merged_window(end_price=210.0, n_days=140, seed=31)
+        expected_closes = df["Close"].tail(60).to_numpy(dtype=float)
+
+        for fn_name, builder in (
+            ("forecast_animator", build_animated_tomorrow_trajectory_figure),
+            ("dashboard_wrapper", make_tomorrow_trajectory_figure),
+        ):
+            # UP figure (deliberately pass manual today_price != last actual close)
+            fig_up = builder(df, today_price=245.0, hybrid_pred=250.5, baseline_pred=247.0)
+            self.assertIsInstance(fig_up, go.Figure, fn_name)
+            self.assertEqual(fig_up.data[0].name, "60D AAPL CLOSE (ACTUAL)")
+            np.testing.assert_allclose(
+                np.asarray(fig_up.data[0].y, dtype=float),
+                expected_closes,
+                rtol=1e-6,
+                err_msg=f"{fn_name}: Trace 0 historical closes must stay unscaled",
+            )
+            self.assertGreaterEqual(len(fig_up.frames), 15)
+            self.assertGreater(len(fig_up.layout.updatemenus), 0)
+            up_btn_labels = [b.label for b in fig_up.layout.updatemenus[0].buttons]
+            self.assertTrue(any("ANIMATE UP" in lbl for lbl in up_btn_labels))
+            self.assertTrue(any("PAUSE" in lbl for lbl in up_btn_labels))
+            self.assertGreater(len(fig_up.layout.sliders), 0)
+            self.assertEqual(len(fig_up.layout.sliders[0].steps), len(fig_up.frames))
+            self.assertIn("#00e676", fig_up.to_json().lower())
+
+            # DOWN figure
+            fig_dn = builder(df, today_price=210.0, hybrid_pred=204.0, baseline_pred=208.0)
+            self.assertIsInstance(fig_dn, go.Figure, fn_name)
+            self.assertGreaterEqual(len(fig_dn.frames), 15)
+            dn_btn_labels = [b.label for b in fig_dn.layout.updatemenus[0].buttons]
+            self.assertTrue(any("ANIMATE DOWN" in lbl for lbl in dn_btn_labels))
+            self.assertTrue(any("PAUSE" in lbl for lbl in dn_btn_labels))
+            self.assertIn("#ff3333", fig_dn.to_json().lower())
+
+    def test_forecast_animator_and_dashboard_hygiene(self) -> None:
+        import re
+
+        forbidden_re = re.compile(
+            r"\b(bbma|oma\s*ally|csak|csm|mhv|tp\s*wajib|rre|rem|ree)\b|stocksentinel\s+v2",
+            re.IGNORECASE,
+        )
+        for rel in ("src/forecast_animator.py", "src/dashboard.py"):
+            content = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+            hits = sorted({m.group(0).lower() for m in forbidden_re.finditer(content)})
+            self.assertEqual(hits, [], f"Forbidden terms found in {rel}: {hits}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

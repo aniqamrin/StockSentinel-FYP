@@ -45,6 +45,10 @@ from src.data_collection import (
     parse_pasted_headlines,
 )
 from src.features import SENTIMENT_FEATURES, STATIONARY_PRICE_FEATURES
+from src.forecast_animator import (
+    build_animated_tomorrow_trajectory_figure,
+    render_animated_forecast_stage_html,
+)
 from src.mirofish_swarm import (
     SHOCK_PRESETS,
     make_archetype_heatmap_figure,
@@ -609,56 +613,12 @@ def _parse_valid_price(val, fallback: float) -> tuple[float, str | None]:
 def make_tomorrow_trajectory_figure(
     merged_df: pd.DataFrame, today_price: float, hybrid_pred: float, baseline_pred: float
 ) -> go.Figure:
-    recent = merged_df.tail(60).copy()
-    dates = list(pd.to_datetime(recent.index))
-    closes = [float(c) for c in recent["Close"].astype(float)]
-    anchor_date = dates[-1]
-    last_actual_close = closes[-1]
-    next_day = anchor_date + pd.offsets.BDay(1)
-    hyb_col = "#00e676" if hybrid_pred >= today_price else "#ff3333"
-
-    fig = go.Figure()
-    fig.add_trace(
-        go.Scatter(x=dates, y=closes, name="60D AAPL CLOSE (ACTUAL)", line=dict(color="#ff9900", width=1.9))
+    return build_animated_tomorrow_trajectory_figure(
+        merged_df=merged_df,
+        today_price=today_price,
+        hybrid_pred=hybrid_pred,
+        baseline_pred=baseline_pred,
     )
-    if abs(float(today_price) - last_actual_close) > 0.01:
-        fig.add_trace(
-            go.Scatter(
-                x=[anchor_date],
-                y=[float(today_price)],
-                name=f"MANUAL ANCHOR (${today_price:.2f})",
-                mode="markers+text",
-                marker=dict(size=10, symbol="star", color="#ffd600", line=dict(color="#000000", width=1)),
-                text=[f" ANCHOR ${today_price:.2f}"],
-                textposition="top left",
-                textfont=dict(color="#ffd600", size=10, family="IBM Plex Mono, Consolas, monospace"),
-            )
-        )
-    fig.add_trace(
-        go.Scatter(
-            x=[anchor_date, next_day], y=[today_price, hybrid_pred],
-            name="T+1 HYBRID LSTM+FINBERT", mode="lines+markers+text",
-            line=dict(color=hyb_col, width=2.6),
-            marker=dict(size=9, symbol="square", color=hyb_col, line=dict(color="#000000", width=1)),
-            text=["", f" HYB ${hybrid_pred:.2f}"], textposition="middle right",
-            textfont=dict(color=hyb_col, size=11, family="IBM Plex Mono, Consolas, monospace"),
-        )
-    )
-    fig.add_trace(
-        go.Scatter(
-            x=[anchor_date, next_day], y=[today_price, baseline_pred],
-            name="T+1 BASELINE LSTM", mode="lines+markers+text",
-            line=dict(color="#00bfff", width=1.8, dash="dot"),
-            marker=dict(size=7, symbol="diamond", color="#00bfff"),
-            text=["", f" BAS ${baseline_pred:.2f}"], textposition="bottom right",
-            textfont=dict(color="#00bfff", size=10, family="IBM Plex Mono, Consolas, monospace"),
-        )
-    )
-    d0 = pd.Timestamp(dates[0]).strftime("%Y-%m-%d")
-    d1 = pd.Timestamp(anchor_date).strftime("%Y-%m-%d")
-    _bb_plotly_layout(fig, f"AAPL US EQUITY — ACTUAL 60D ({d0} → {d1}) & T+1 PROJECTION", height=315, right_axis=True)
-    fig.update_yaxes(tickprefix="$")
-    return fig
 
 
 def fetch_live_aapl_quote_and_news(ticker: str = "AAPL", max_items: int = 12, use_cache: bool = True) -> tuple[float, str]:
@@ -1974,6 +1934,7 @@ def launch_dashboard(
         headlines_text: str,
         active_live_df: pd.DataFrame | None = None,
         extra_warning: str | None = None,
+        speed: str = "Normal",
     ):
         df_ctx = _ensure_df_cols(active_live_df)
         anchor_fb = round(float(df_ctx["Close"].iloc[-1]), 2)
@@ -2068,7 +2029,86 @@ def launch_dashboard(
         )
         traj_fig = make_tomorrow_trajectory_figure(df_ctx, today_p, pred_h, pred_b)
         gauge_fig = make_sentiment_gauge(agg_score)
-        return card_html, traj_fig, gauge_fig, scored
+        anim_html = render_animated_forecast_stage_html(
+            df_ctx,
+            today_p,
+            pred_h,
+            pred_b,
+            prob_up=prob_h,
+            threshold=hybrid_threshold,
+            speed=speed,
+            replay_token=None,
+            force_direction=None,
+        )
+        pred_snap = {
+            "today_price": float(today_p),
+            "hybrid_pred": float(pred_h),
+            "baseline_pred": float(pred_b),
+            "prob_up": float(prob_h),
+            "threshold": float(hybrid_threshold),
+        }
+        return card_html, traj_fig, gauge_fig, scored, anim_html, pred_snap
+
+    def _safe_pred_snap(pred_snap: dict | None, active_live_df: pd.DataFrame | None) -> tuple[pd.DataFrame, float, float, float, float, float]:
+        df_ctx = _ensure_df_cols(active_live_df)
+        fallback_p = round(float(df_ctx["Close"].iloc[-1]), 2)
+        snap = pred_snap if isinstance(pred_snap, dict) else {}
+        tp = float(snap.get("today_price", fallback_p))
+        if not (math.isfinite(tp) and tp > 0):
+            tp = fallback_p
+        hp = float(snap.get("hybrid_pred", tp))
+        bp = float(snap.get("baseline_pred", tp))
+        pu = float(snap.get("prob_up", 0.5))
+        thr = float(snap.get("threshold", hybrid_threshold))
+        return df_ctx, tp, hp, bp, pu, thr
+
+    def _mirror_preview_target(today_p: float, hybrid_p: float, direction: str) -> float:
+        delta = max(abs(hybrid_p - today_p), today_p * 0.015)
+        if direction == "UP":
+            return today_p + delta
+        return max(0.01, today_p - delta)
+
+    def replay_animation_stage(pred_snap: dict | None, active_live_df: pd.DataFrame | None, speed: str = "Normal"):
+        df_ctx, tp, hp, bp, pu, thr = _safe_pred_snap(pred_snap, active_live_df)
+        return render_animated_forecast_stage_html(
+            df_ctx,
+            tp,
+            hp,
+            bp,
+            prob_up=pu,
+            threshold=thr,
+            speed=speed,
+            replay_token=None,
+            force_direction=None,
+        )
+
+    def preview_direction_animation(
+        direction: str,
+        pred_snap: dict | None,
+        active_live_df: pd.DataFrame | None,
+        speed: str = "Normal",
+    ):
+        df_ctx, tp, hp, bp, pu, thr = _safe_pred_snap(pred_snap, active_live_df)
+        anim_html = render_animated_forecast_stage_html(
+            df_ctx,
+            tp,
+            hp,
+            bp,
+            prob_up=pu,
+            threshold=thr,
+            speed=speed,
+            replay_token=None,
+            force_direction=direction,
+        )
+        demo_hp = _mirror_preview_target(tp, hp, direction)
+        demo_traj = make_tomorrow_trajectory_figure(df_ctx, tp, demo_hp, bp)
+        return anim_html, demo_traj
+
+    def preview_up_animation(pred_snap: dict | None, active_live_df: pd.DataFrame | None, speed: str = "Normal"):
+        return preview_direction_animation("UP", pred_snap, active_live_df, speed=speed)
+
+    def preview_down_animation(pred_snap: dict | None, active_live_df: pd.DataFrame | None, speed: str = "Normal"):
+        return preview_direction_animation("DOWN", pred_snap, active_live_df, speed=speed)
 
     def refresh_live_feed():
         ohlcv_res = fetch_recent_ohlcv(
@@ -2089,7 +2129,7 @@ def launch_dashboard(
             is_live_quote=bool(ohlcv_res["is_live"]),
             quote_source=str(ohlcv_res["source"]),
         )
-        card_html, traj_fig, gauge_fig, scored = predict_tomorrow(
+        card_html, traj_fig, gauge_fig, scored, anim_html, pred_snap = predict_tomorrow(
             new_close,
             new_headlines,
             new_live_df,
@@ -2105,6 +2145,8 @@ def launch_dashboard(
             traj_fig,
             gauge_fig,
             scored,
+            anim_html,
+            pred_snap,
         )
 
     def run_swarm_tab(
@@ -2198,7 +2240,7 @@ def launch_dashboard(
             sim["transcript_df"],
         )
 
-    init_card, init_traj, init_gauge, init_table = predict_tomorrow(
+    init_card, init_traj, init_gauge, init_table, init_anim_html, init_pred_snap = predict_tomorrow(
         live_latest_close,
         live_news_text,
         live_merged_df,
@@ -2279,6 +2321,7 @@ def launch_dashboard(
 
     with blocks_ctx as demo:
         live_df_state = gr.State(live_merged_df)
+        last_pred_state = gr.State(init_pred_snap)
         hero_header = gr.HTML(
             _build_hero_header(
                 live_merged_df,
@@ -2330,6 +2373,12 @@ def launch_dashboard(
 
                     with gr.Column(scale=7):
                         forecast_card = gr.HTML(value=init_card)
+                        anim_stage = gr.HTML(value=init_anim_html)
+                        with gr.Row():
+                            btn_replay = gr.Button("▶ REPLAY ANIMATION", size="sm")
+                            btn_demo_up = gr.Button("PREVIEW UP ▲", size="sm")
+                            btn_demo_dn = gr.Button("PREVIEW DOWN ▼", size="sm")
+                            anim_speed = gr.Radio(["Slow", "Normal", "Fast"], value="Normal", label="MOTION SPEED", scale=2)
                         with gr.Row():
                             with gr.Column(scale=7):
                                 traj_plot = gr.Plot(value=init_traj)
@@ -2351,15 +2400,37 @@ def launch_dashboard(
                         traj_plot,
                         gauge_plot,
                         sent_table,
+                        anim_stage,
+                        last_pred_state,
                     ],
                 )
                 btn_bull.click(fn=lambda: SAMPLE_BULLISH, outputs=headlines_in)
                 btn_bear.click(fn=lambda: SAMPLE_BEARISH, outputs=headlines_in)
                 btn_mix.click(fn=lambda: SAMPLE_MIXED, outputs=headlines_in)
                 run_btn.click(
-                    fn=lambda p, h, df_s: predict_tomorrow(p, h, df_s),
+                    fn=predict_tomorrow,
                     inputs=[today_price_in, headlines_in, live_df_state],
-                    outputs=[forecast_card, traj_plot, gauge_plot, sent_table],
+                    outputs=[forecast_card, traj_plot, gauge_plot, sent_table, anim_stage, last_pred_state],
+                )
+                btn_replay.click(
+                    fn=replay_animation_stage,
+                    inputs=[last_pred_state, live_df_state, anim_speed],
+                    outputs=anim_stage,
+                )
+                btn_demo_up.click(
+                    fn=preview_up_animation,
+                    inputs=[last_pred_state, live_df_state, anim_speed],
+                    outputs=[anim_stage, traj_plot],
+                )
+                btn_demo_dn.click(
+                    fn=preview_down_animation,
+                    inputs=[last_pred_state, live_df_state, anim_speed],
+                    outputs=[anim_stage, traj_plot],
+                )
+                anim_speed.change(
+                    fn=replay_animation_stage,
+                    inputs=[last_pred_state, live_df_state, anim_speed],
+                    outputs=anim_stage,
                 )
 
             with gr.Tab("2) ABLATION & BACKTEST <GP>"):
