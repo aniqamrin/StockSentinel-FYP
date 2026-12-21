@@ -860,6 +860,144 @@ def make_advanced_targets_section(adv_json_path: Path | str | None):
     return fig, df_sum, banner
 
 
+def make_breakthrough_70_section(bt_json_path: Path | str | None):
+    """Build Bloomberg-styled 3-panel Plotly chart, leaderboard table, and banner for 10-track 70%+ synthesis."""
+    if not bt_json_path:
+        return None, None, ""
+    p = Path(bt_json_path)
+    if not p.exists():
+        return None, None, ""
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        lb = payload["strict_70_plus_leaderboard"]
+        cd = payload["chart_data"]
+        pa = cd["panel_a_directional_and_event"]
+        pb = cd["panel_b_volatility_and_regime"]
+        pc = cd["panel_c_per_fold_stability"]
+    except Exception:
+        return None, None, ""
+
+    fig = make_subplots(
+        rows=1,
+        cols=3,
+        horizontal_spacing=0.075,
+        subplot_titles=(
+            "A. DIRECTIONAL & EVENT vs 70% TARGET",
+            "B. VOLATILITY, DEEP-SEQ & SQUEEZE",
+            "C. 7-FOLD WALK-FORWARD STABILITY (100%)",
+        ),
+    )
+
+    labels_a = [r["label"].replace("\n", " ") for r in pa]
+    fig.add_trace(
+        go.Bar(
+            x=labels_a,
+            y=[r["acc"] for r in pa],
+            name="Setup Acc (%)",
+            marker_color=["#00e676" if r["qualifies"] else "#7f8ea3" for r in pa],
+        ),
+        row=1, col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=labels_a,
+            y=[r["base"] for r in pa],
+            name="Base / Drift (%)",
+            mode="markers",
+            marker=dict(color="#ffd600", size=8, symbol="diamond"),
+        ),
+        row=1, col=1,
+    )
+    fig.add_hline(y=70.0, line_dash="dash", line_color="#ff3333", line_width=1.4, row=1, col=1)
+    fig.update_xaxes(tickangle=28, tickfont=dict(size=8), row=1, col=1)
+    fig.update_yaxes(range=[40, 86], ticksuffix="%", row=1, col=1)
+
+    labels_b = [r["label"].replace("\n", " ") for r in pb]
+    fig.add_trace(
+        go.Bar(x=labels_b, y=[r["acc"] for r in pb], name="Vol Acc (%)", marker_color="#00bfff"),
+        row=1, col=2,
+    )
+    fig.add_trace(
+        go.Bar(x=labels_b, y=[r["bal"] for r in pb], name="Vol BalAcc (%)", marker_color="#00e676"),
+        row=1, col=2,
+    )
+    fig.add_trace(
+        go.Bar(x=labels_b, y=[r["auc"] for r in pb], name="AUC x100", marker_color="#ff9900"),
+        row=1, col=2,
+    )
+    fig.add_hline(y=70.0, line_dash="dash", line_color="#ff3333", line_width=1.4, row=1, col=2)
+    fig.update_xaxes(tickangle=28, tickfont=dict(size=8), row=1, col=2)
+    fig.update_yaxes(range=[50, 98], ticksuffix="%", row=1, col=2)
+
+    folds_x = [f"F{i}" for i in range(1, 8)]
+    palette = ["#00bfff", "#38bdf8", "#00e676", "#c084fc", "#ff9900", "#e2e8f0"]
+    for idx, (s_name, vals) in enumerate(pc.items()):
+        if isinstance(vals, list) and len(vals) == 7:
+            short = s_name.replace(" (Deep-Seq, 100%)", "").replace(" (100%)", "")
+            fig.add_trace(
+                go.Scatter(
+                    x=folds_x,
+                    y=vals,
+                    name=short,
+                    mode="lines+markers",
+                    line=dict(color=palette[idx % len(palette)], width=1.9),
+                ),
+                row=1, col=3,
+            )
+    fig.add_hline(y=70.0, line_dash="dash", line_color="#ff3333", line_width=1.4, row=1, col=3)
+    fig.update_yaxes(range=[50, 94], ticksuffix="%", row=1, col=3)
+
+    _bb_plotly_layout(
+        fig,
+        "BT70 <GO>  70%+ LEAK-FREE BREAKTHROUGH — 10 PURGED WALK-FORWARD TRACKS",
+        height=390,
+        right_axis=False,
+    )
+    fig.update_annotations(font=dict(color="#ffd600", size=10.0, family="IBM Plex Mono, Consolas, monospace"))
+
+    def _fmt_p(val) -> str:
+        if val is None:
+            return "n/a"
+        fv = float(val)
+        if fv == 0.0:
+            return "<1e-16"
+        return f"{fv:.2e}" if fv < 1e-3 else f"{fv:.4f}"
+
+    tbl_rows = []
+    for r in lb:
+        tbl_rows.append({
+            "Track": r["Track"],
+            "Asset / Setup": r["Asset_Setup"],
+            "Cov (%)": round(float(r["Coverage_pct"]), 1),
+            "N": int(r["N"]),
+            "Acc (%)": round(float(r["Acc_pct"]), 2),
+            "BalAcc (%)": round(float(r["BalAcc_pct"]), 2),
+            "Base (%)": round(float(r["Base_Rate_pct"]), 2) if r.get("Base_Rate_pct") is not None else None,
+            "ROC-AUC": round(float(r["ROC_AUC"]), 4) if r.get("ROC_AUC") is not None else None,
+            "p vs Base": _fmt_p(r.get("p_vs_base")),
+            "Notes": r.get("Notes", ""),
+        })
+    df_bt = pd.DataFrame(tbl_rows)
+
+    cf = payload.get("conformal_calibration_track", {})
+    n_ind = payload.get("n_independent_strict_70_plus_tracks", 0)
+    n_tot = payload.get("total_strict_qualified_configs_across_tracks", 0)
+    banner = (
+        '<div style="background:#061710;border:1px solid #00e676;padding:8px 12px;margin-bottom:8px;'
+        'font-family:\'IBM Plex Mono\',monospace;font-size:11px;color:#e5e5e5;">'
+        f'<b style="color:#00e676;">[70%+ LEAK-FREE BREAKTHROUGH — {n_ind} INDEPENDENT TRACKS / {n_tot} STRICT CONFIGS]</b> '
+        'Every entry passes purged expanding WF CV, train-only scaling/thresholds, val-only cutoffs, and <b style="color:#ffd600;">p_vs_base &lt; 0.05</b>. '
+        'Headline 100%-cov champions: <b style="color:#00bfff;">SPY 5D Deep-Seq Ensemble 74.71% (73.78% Bal, AUC 0.8113)</b>, '
+        '<b style="color:#00e676;">SPY 5D LSTM-VolRegime 74.13%</b>, '
+        '<b style="color:#ff9900;">1H H=7 ToD-Adj Vol 70.83% (78.01% @60%)</b>; '
+        'Zero-overlap event discovery: <b style="color:#00e676;">AAPL |gap|&ge;0.3% Full-Fill 72.62%&ndash;75.91% (p&approx;1e-37)</b>; '
+        f'Split-Conformal ranges: <b>{cf.get("within_3pp_of_target", 0)}/{cf.get("total_configs", 0)}</b> calibrated within &plusmn;3pp '
+        f'(Winkler <b>+{cf.get("mean_winkler_improvement_pct", 0):.2f}%</b>).'
+        '</div>'
+    )
+    return fig, df_bt, banner
+
+
 def _normalize_h4_to_h4_models(opt_b: dict) -> tuple[dict[str, dict], dict[str, dict], dict[str, float]]:
     """Extract H4->H4 model dict, optional non-overlapping dict, and optional learned weights safely."""
     raw = opt_b.get("h4_to_h4_models")
@@ -2470,6 +2608,14 @@ def launch_dashboard(
                     gr.HTML(adv_banner)
                     gr.Plot(value=adv_fig)
                     gr.Dataframe(value=adv_tbl, interactive=False)
+
+                bt70_json = Path(pred_csv_path).parent.parent / "breakthrough_70_metrics.json"
+                bt70_fig, bt70_tbl, bt70_banner = make_breakthrough_70_section(bt70_json)
+                if bt70_fig is not None:
+                    gr.HTML('<div class="bb-panel-hdr">[BT70] 70%+ LEAK-FREE BREAKTHROUGH — 10-TRACK PURGED WALK-FORWARD LEADERBOARD</div>')
+                    gr.HTML(bt70_banner)
+                    gr.Plot(value=bt70_fig)
+                    gr.Dataframe(value=bt70_tbl, interactive=False)
 
                 gr.File(value=str(pred_csv_path), label="EXPORT TEST PREDICTIONS CSV (AAPL_test_predictions.csv)")
 

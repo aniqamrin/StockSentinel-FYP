@@ -1176,7 +1176,13 @@ class TestR7CandlestickGuidedLSTM(unittest.TestCase):
             PROJECT_ROOT / "src" / "candlestick_rules.py",
             PROJECT_ROOT / "src" / "rule_guided_lstm.py",
             PROJECT_ROOT / "src" / "dashboard.py",
+            PROJECT_ROOT / "src" / "breakthrough_70_directional.py",
+            PROJECT_ROOT / "src" / "breakthrough_70_volatility.py",
+            PROJECT_ROOT / "src" / "breakthrough_70_report.py",
         ]
+        for p in sorted((PROJECT_ROOT / "src").glob("breakthrough_70_*.py")):
+            if p not in text_targets:
+                text_targets.append(p)
         for path in text_targets:
             content = path.read_text(encoding="utf-8")
             hits = sorted({m.group(0).lower() for m in forbidden_re.finditer(content)})
@@ -1376,6 +1382,162 @@ class TestR8InteractiveAnimatedChart(unittest.TestCase):
             content = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
             hits = sorted({m.group(0).lower() for m in forbidden_re.finditer(content)})
             self.assertEqual(hits, [], f"Forbidden terms found in {rel}: {hits}")
+
+
+# ===========================================================================
+# R9: Zero-Leakage 70%+ Breakthrough Audit & Cross-Track Verification
+# ===========================================================================
+class TestR9Breakthrough70ZeroLeakage(unittest.TestCase):
+    def test_breakthrough_70_metrics_json_finite_and_strict_leaderboard(self) -> None:
+        json_path = PROJECT_ROOT / "results" / "breakthrough_70_metrics.json"
+        self.assertTrue(json_path.exists(), f"Missing {json_path}")
+
+        def _reject_nan(val: str) -> None:
+            raise ValueError(f"Non-finite JSON constant: {val}")
+
+        payload = json.loads(json_path.read_text(encoding="utf-8"), parse_constant=_reject_nan)
+        self.assertGreaterEqual(int(payload["n_independent_strict_70_plus_tracks"]), 2)
+        self.assertEqual(int(payload["n_tracks_synthesized"]), 10)
+
+        leaderboard = payload.get("strict_70_plus_leaderboard", [])
+        self.assertGreaterEqual(len(leaderboard), 2)
+        for row in leaderboard:
+            label = row.get("Asset_Setup", "<unknown>")
+            self.assertGreaterEqual(float(row["Acc_pct"]), 70.0, f"{label}: Acc < 70%")
+            self.assertGreaterEqual(int(row["N"]), 30, f"{label}: N < 30")
+            self.assertLess(float(row["p_vs_50"]), 0.05, f"{label}: p_vs_50 >= 0.05")
+            self.assertLess(float(row["p_vs_base"]), 0.05, f"{label}: p_vs_base >= 0.05")
+            self.assertIn("BalAcc_pct", row)
+            self.assertIsNotNone(row["BalAcc_pct"])
+
+        # All 10 source JSONs should parse cleanly with zero NaN/Inf too
+        for entry in payload["source_track_counts"]:
+            src_json = PROJECT_ROOT / "results" / entry["file"]
+            self.assertTrue(src_json.exists(), f"Missing source JSON: {src_json}")
+            _ = json.loads(src_json.read_text(encoding="utf-8"), parse_constant=_reject_nan)
+
+    def test_prefix_invariance_directional_and_volatility_features(self) -> None:
+        from src.breakthrough_70_directional import build_causal_directional_features
+        from src.breakthrough_70_volatility import build_causal_vol_features
+
+        df = _make_synthetic_ohlcv(n_days=340, end_price=240.0, seed=91)
+        rng = np.random.default_rng(91)
+        df["SPY_Close"] = 450.0 * np.exp(np.cumsum(rng.normal(0.0004, 0.010, size=len(df))))
+        df["QQQ_Close"] = 380.0 * np.exp(np.cumsum(rng.normal(0.0005, 0.013, size=len(df))))
+        df["VIX_Close"] = np.clip(18.0 + np.cumsum(rng.normal(0.0, 0.6, size=len(df))), 11.0, 60.0)
+        df["TNX_Close"] = np.clip(4.0 + np.cumsum(rng.normal(0.0, 0.04, size=len(df))), 1.5, 6.0)
+
+        t_cut = 280
+        t_stamp = df.index[t_cut]
+        df_mut = df.copy()
+        for col in ("Open", "High", "Low", "Close", "Volume", "SPY_Close", "QQQ_Close", "VIX_Close", "TNX_Close"):
+            df_mut.iloc[t_cut + 1 :, df_mut.columns.get_loc(col)] *= 2.0
+
+        # 1) Directional feature builder prefix-invariance (max_abs_diff == 0.0)
+        d_clean = build_causal_directional_features(df).loc[lambda x: x.index <= t_stamp]
+        d_mut = build_causal_directional_features(df_mut).loc[lambda x: x.index <= t_stamp]
+        self.assertGreater(len(d_clean), 50)
+        self.assertEqual(list(d_clean.columns), list(d_mut.columns))
+        for col in d_clean.columns:
+            a = d_clean[col].to_numpy(dtype=np.float64)
+            b = d_mut[col].to_numpy(dtype=np.float64)
+            np.testing.assert_array_equal(
+                np.isnan(a), np.isnan(b), err_msg=f"NaN pattern drifted in directional col {col}"
+            )
+            fin = np.isfinite(a)
+            if np.any(fin):
+                max_diff = float(np.max(np.abs(a[fin] - b[fin])))
+                self.assertEqual(
+                    max_diff, 0.0, f"Lookahead leak in directional col {col}: max_abs_diff={max_diff}"
+                )
+
+        # 2) Volatility feature builder prefix-invariance (max_abs_diff == 0.0)
+        for target_col, use_ohlc in (("Close", True), ("SPY_Close", False), ("QQQ_Close", False)):
+            v_clean, v_cols = build_causal_vol_features(df, target_col=target_col, use_ohlc=use_ohlc)
+            v_mut, v_cols_mut = build_causal_vol_features(df_mut, target_col=target_col, use_ohlc=use_ohlc)
+            self.assertEqual(v_cols, v_cols_mut)
+            vc = v_clean.loc[v_clean.index <= t_stamp]
+            vm = v_mut.loc[v_mut.index <= t_stamp]
+            self.assertGreater(len(vc), 50)
+            for col in v_cols + ["target_close", "target_lr1"]:
+                a = vc[col].to_numpy(dtype=np.float64)
+                b = vm[col].to_numpy(dtype=np.float64)
+                max_diff = float(np.max(np.abs(a - b)))
+                self.assertEqual(
+                    max_diff,
+                    0.0,
+                    f"Lookahead leak in vol col {col} ({target_col}): max_abs_diff={max_diff}",
+                )
+
+    def test_purged_walkforward_horizon_audit_all_breakthrough_horizons(self) -> None:
+        from src.advanced_targets import make_purged_walkforward_splits
+
+        n_rows = 2700
+        for h in (1, 3, 5, 10, 20, 40, 60):
+            splits = make_purged_walkforward_splits(
+                n_rows=n_rows,
+                initial_train_val=840,
+                test_step=260,
+                horizon=h,
+                val_ratio=0.18,
+                min_idx=20,
+                max_folds=7,
+            )
+            self.assertGreaterEqual(len(splits), 5, f"Expected >=5 folds for H={h}")
+            for sp in splits:
+                tr, va, te = sp["train_idx"], sp["val_idx"], sp["test_idx"]
+                self.assertLessEqual(int(tr.max()) + h, int(va.min()), f"train->val leak H={h}")
+                self.assertLessEqual(int(va.max()) + h, int(te.min()), f"val->test leak H={h}")
+                self.assertLess(int(te.max()) + h, n_rows, f"test OOB H={h}")
+
+    def test_breakthrough_70_summary_png_docx_and_notebook_section13(self) -> None:
+        from docx import Document
+
+        png_path = PROJECT_ROOT / "results" / "breakthrough_70_summary.png"
+        self.assertTrue(png_path.exists(), f"Missing {png_path}")
+        self.assertGreater(png_path.stat().st_size, 20_000, "Summary PNG unexpectedly small")
+
+        docx_path = PROJECT_ROOT / "StockSentinel_FYP_Thesis_Final_UiTM.docx"
+        self.assertTrue(docx_path.exists(), f"Missing thesis docx: {docx_path}")
+        doc = Document(str(docx_path))
+        parts = [p.text for p in doc.paragraphs]
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                for cell in row.cells:
+                    parts.append(cell.text)
+        docx_full = "\n".join(parts)
+        self.assertIn("4.10", docx_full)
+
+        nb_path = PROJECT_ROOT / "notebooks" / "StockSentinel_AAPL_LSTM_FinBERT.ipynb"
+        self.assertTrue(nb_path.exists(), f"Missing notebook: {nb_path}")
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        all_text_parts = []
+        for idx, cell in enumerate(nb["cells"]):
+            src = "".join(cell.get("source", []))
+            all_text_parts.append(src)
+            if cell.get("cell_type") == "code":
+                try:
+                    ast.parse(src)
+                except SyntaxError as exc:
+                    self.fail(f"Notebook code cell {idx} failed ast.parse: {exc}")
+        nb_full = "\n".join(all_text_parts)
+        self.assertIn("Section 13", nb_full)
+        self.assertIn("breakthrough_70_metrics.json", nb_full)
+
+    def test_breakthrough_70_all_modules_hygiene(self) -> None:
+        import re
+
+        forbidden_re = re.compile(
+            r"\b(bbma|oma\s*ally|csak|csm|mhv|tp\s*wajib|rre|rem|ree)\b|stocksentinel\s+v2",
+            re.IGNORECASE,
+        )
+        targets = sorted((PROJECT_ROOT / "src").glob("breakthrough_70_*.py"))
+        targets.append(PROJECT_ROOT / "results" / "breakthrough_70_metrics.json")
+        self.assertGreaterEqual(len(targets), 12)
+        for path in targets:
+            content = path.read_text(encoding="utf-8")
+            hits = sorted({m.group(0).lower() for m in forbidden_re.finditer(content)})
+            self.assertEqual(hits, [], f"Forbidden terms found in {path.name}: {hits}")
 
 
 if __name__ == "__main__":

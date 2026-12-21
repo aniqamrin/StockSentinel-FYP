@@ -27,6 +27,12 @@ StockSentinel is a leakage-free deep learning and financial NLP forecasting pipe
    - **Result:** No leak-free model reaches 60–70% OOS directional accuracy (best ML on Dataset A: Baseline LSTM `ret_out` `54.60%`, `p_vs_maj=0.6545`; best on Dataset B: RidgeClassifier `52.91%`, `p_vs_maj=0.6179`, Improved GRU-LSTM `51.53%`, `p_vs_maj=0.9329`).
    - **Empirical Proof (`results/empirical_proof.json`):** Daily return SNR $|\mu|/\sigma$ is **`0.06368`** (Dataset A) and **`0.04772`** (Dataset B), capping the zero-predictability Bayes ceiling at **`52.54%` / `51.90%`** (reaching 60% requires daily $R^2_{\text{OOS}} \ge 0.06$). Lo-MacKinlay Variance Ratio ($p > 0.95$) and Wald-Wolfowitz Runs ($p > 0.45$) cannot reject martingale behavior; Ljung-Box confirms strong volatility clustering in $r_t^2$ ($p \approx 0$) without directional mean predictability; and all engineered features fall below the 95th-percentile 120-permutation Mutual Information null bound (`0.04687` / `0.02955`).
 
+5. **70%+ Out-of-Sample Breakthrough Without Data Leakage (`results/breakthrough_70_metrics.json`, 10 Parallel Purged Tracks):**
+   - Synthesizes 10 independent horizon-purged expanding walk-forward studies (all causal feature builders verified `max_abs_diff == 0.0` under future perturbation, strict `p_vs_base < 0.05` gate, Balanced Accuracy shown alongside raw Accuracy, and base-rate/seasonal/RW-null traps quarantined): **`8` independent tracks / `446` strict qualified configs** legitimately cross **`>= 70.0%`** OOS accuracy without leakage.
+   - **100%-Coverage Champions:** `SPY 5D Deep Ensemble (TCN-BiGRU-Attn + LSTM + LR + HGB)` **`74.71%` Acc / `73.78%` BalAcc / `0.8113` AUC** (`N=1,890`, `p_vs_base=5.43e-20`); `SPY 5D TCN-BiGRU-Attn` **`74.50%` / `74.35%` Bal / `0.8081` AUC** (`+2.01 pp` vs LSTM, McNemar `p=0.0035`); `SPY 5D LSTM-VolRegime` **`74.13%` / `72.70%` Bal / `0.8107` AUC** (`N=1,960`); `QQQ 5D LSTM-VolRegime` **`73.42%` / `71.60%` Bal**; `AAPL 1H H=7 ToD-Adjusted Vol Ensemble` **`70.83%` / `70.58%` Bal / `0.7682` AUC** (`N=3,360`, U-shape seasonality removed).
+   - **Selective & Event-Driven Discoveries:** `AAPL |gap|>=0.3%` Daily Overnight **100%-Full-Fill** (open-time only, zero overlap, `~52%` base): **`72.62%` @ 70% cov (`N=902`) to `75.91%` / `75.78%` Bal / `0.7928` AUC @ 50% cov (`N=660`, `p_vs_base=3.40e-37`)**; `SPY 10D BB(20) Squeeze p30` HistGB **`83.20%` / `83.02%` Bal / `0.8773` AUC @ 50% cov (`N=244`)**; `SPY 10D Vol HistGB` **`86.77%` / `86.40%` Bal / `0.9396` AUC @ 50% cov (`N=718`)**; `AAPL 5D Vol Hybrid Ensemble` **`72.88%` @ 80% cov (`N=1,390`) to `77.89%` @ 50% cov (`N=900`)**; `SPY 5D RSI(2)<val_thr` Dip-in-Uptrend (cooldown) **`72.73%` (`N=88`, `p_vs_base=0.0107`)**; `AAPL 60D Regime Ensemble @ 50% cov` **`72.07%` (`N=938`, `Bal=57.00%`, `AUC=0.7082`)**; Split-Conformal Price Ranges calibrate **`27/27`** configs within `±3 pp` (`+8.01%` Winkler score vs constant-vol).
+   - **Honest Quarantines:** Base-rate tail events (`128` configs), raw rolling-z stat-arb recentering (`251` raw; tradable fixed-hedge `AAPL/SPY ZSpread20 H=3` hits **`61.68%`, `PF=1.838`, `SR=2.127`**), overlapping 1H full-day direction, seasonal raw intraday vol, asymmetric `+1.0/-2.0 ATR` triple-barrier hits (`0` beat breakeven+PF+base simultaneously; swing `+2.0/-1.5` `AAPL LWMA` hits **`PF=2.239`, `E[R]=+0.4462`**), and calendar TOM/Pre-Holiday (`0/234` BH-FDR `q<0.10`).
+
 ---
 
 ## Audit & Upgrades Made Over the Previous (GLM 5.3) Codebase
@@ -101,6 +107,9 @@ StockSentinel_FYP\.venv\Scripts\python.exe StockSentinel_FYP\src\rule_guided_lst
 
 # 2d. Standalone Causal SR/SBR/RBS/Trendline & H4 Engulfing Grid Study
 StockSentinel_FYP\.venv\Scripts\python.exe StockSentinel_FYP\src\sr_pattern_study.py
+
+# 2e. Unified 10-Track 70%+ Leak-Free Breakthrough Report & 300-DPI Summary Chart
+StockSentinel_FYP\.venv\Scripts\python.exe StockSentinel_FYP\src\breakthrough_70_report.py
 
 # 3. Launch live Bloomberg Terminal Gradio dashboard
 StockSentinel_FYP\.venv\Scripts\python.exe StockSentinel_FYP\run_pipeline.py --serve-only --open-edge
